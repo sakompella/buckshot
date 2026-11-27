@@ -1,0 +1,22 @@
+# `maturin build` here (or `pip install rl`) builds the same extension as
+# build.sh, packaged with the Python sources of python/.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "buckshot-rl"
+version = "0.1.0"
+description = "Buckshot Roulette as a vectorized reinforcement learning environment."
+license = "MPL-2.0"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2"]
+
+[project.optional-dependencies]
+gym = ["gymnasium>=1"]
+
+[tool.maturin]
+manifest-path = "py/Cargo.toml"
+module-name = "buckshot_rl._native"
+python-source = "python"
+exclude = ["python/buckshot_rl/_native.so"]

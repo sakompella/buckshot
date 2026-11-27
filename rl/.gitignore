@@ -1,0 +1,6 @@
+target/
+*.so
+*.dylib
+__pycache__/
+*.egg-info/
+.venv/
