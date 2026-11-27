@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import patterns_regret as pr
-from testdb import KNOWLEDGE, REGRET, database, insert
+from database_set import open_set
+from testdb import KNOWLEDGE, REGRET, insert, paths, written
 
 
 def move(config="opus high", regret=0, **fields):
@@ -62,55 +63,52 @@ class Evaluate(unittest.TestCase):
 
 class Load(unittest.TestCase):
     def build(self, directory: Path, decisions):
-        knowledge = database(directory / "knowledge.sqlite", KNOWLEDGE)
-        insert(knowledge, "matches", match_id="m", status="completed")
-        for player, position in (("A", 2), ("B", 1)):
-            insert(
-                knowledge,
-                "players",
-                match_id="m",
-                player=player,
-                position=position,
-                model="opus",
-                effort="high",
-            )
-        for ordinal, player, by_whom, shot, item, legal_items, health in decisions:
-            insert(
-                knowledge,
-                "decisions",
-                match_id="m",
-                ordinal=ordinal,
-                player=player,
-                by_whom=by_whom,
-                round=0,
-                remaining=2,
-                private_live_min=1,
-                private_live_max=1,
-                sawed=0,
-                shot=shot,
-                item=item,
-                legal_items_json=legal_items,
-                opponent_items_json="[]",
-                health_json=health,
-            )
-        knowledge.commit()
-        scored = database(directory / "regret.sqlite", REGRET)
-        for ordinal, *_ in decisions:
-            insert(
-                scored,
-                "regret",
-                match_id="m",
-                ordinal=ordinal,
-                evaluator="e",
-                max_depth=6,
-                budget=20000,
-                reload="static",
-                samples=0,
-                status="searched",
-                regret=7,
-            )
-        scored.commit()
-        return directory / "regret.sqlite", directory / "knowledge.sqlite"
+        with written(directory / "knowledge.sqlite", KNOWLEDGE) as knowledge:
+            insert(knowledge, "matches", match_id="m", status="completed")
+            for player, position in (("A", 2), ("B", 1)):
+                insert(
+                    knowledge,
+                    "players",
+                    match_id="m",
+                    player=player,
+                    position=position,
+                    model="opus",
+                    effort="high",
+                )
+            for ordinal, player, by_whom, shot, item, legal_items, health in decisions:
+                insert(
+                    knowledge,
+                    "decisions",
+                    match_id="m",
+                    ordinal=ordinal,
+                    player=player,
+                    by_whom=by_whom,
+                    round=0,
+                    remaining=2,
+                    private_live_min=1,
+                    private_live_max=1,
+                    sawed=0,
+                    shot=shot,
+                    item=item,
+                    legal_items_json=legal_items,
+                    opponent_items_json="[]",
+                    health_json=health,
+                )
+        with written(directory / "regret.sqlite", REGRET) as scored:
+            for ordinal, *_ in decisions:
+                insert(
+                    scored,
+                    "regret",
+                    match_id="m",
+                    ordinal=ordinal,
+                    evaluator="e",
+                    max_depth=6,
+                    budget=20000,
+                    reload="static",
+                    samples=0,
+                    status="searched",
+                    regret=7,
+                )
 
     def test_reads_full_health_of_the_deciding_player_and_whether_the_same_player_shoots_itself_next(
         self,
@@ -124,7 +122,7 @@ class Load(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as directory:
-            regret_db, knowledge_db = self.build(
+            self.build(
                 Path(directory),
                 [
                     (0, "A", "agent", None, "Inverter", '["Inverter"]', health(4, 3)),
@@ -133,7 +131,8 @@ class Load(unittest.TestCase):
                     (3, "B", "forced", None, None, "[]", health(2, 4)),
                 ],
             )
-            moves = pr.load(regret_db, knowledge_db)
+            with open_set(paths(Path(directory)), "regret", "knowledge") as opened:
+                moves = pr.load(opened.db)
         self.assertEqual(
             [(m.full_health, m.shoots_self_next, m.legal_items) for m in moves],
             [

@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 import score_regret as s
@@ -50,18 +51,23 @@ def scored(*keys: tuple[str, int]) -> sqlite3.Connection:
 
 
 class Wanted(unittest.TestCase):
+    def databases(self, *keys: tuple[str, int]) -> tuple[sqlite3.Connection, ...]:
+        return self.enterContext(closing(source())), self.enterContext(
+            closing(scored(*keys))
+        )
+
     def test_agent_choices_of_validated_matches_without_a_row(self):
-        todo = s.wanted(source(), scored(("a", 0)), GROUP, None, None)
+        todo = s.wanted(*self.databases(("a", 0)), GROUP, None, None)
         self.assertEqual(todo, [("a", 3), ("b", 0)])
 
     def test_matches_and_decisions_narrow_it(self):
-        db, out = source(), scored()
+        db, out = self.databases()
         self.assertEqual(s.wanted(db, out, GROUP, {"m-b"}, None), [("b", 0)])
         self.assertEqual(s.wanted(db, out, GROUP, None, {("a", 3)}), [("a", 3)])
 
     def test_a_named_decision_that_is_no_agent_choice_stops(self):
         with self.assertRaises(SystemExit):
-            s.wanted(source(), scored(), GROUP, None, {("a", 1)})
+            s.wanted(*self.databases(), GROUP, None, {("a", 1)})
 
 
 class OneRun(unittest.TestCase):
@@ -69,7 +75,7 @@ class OneRun(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "regret.sqlite"
         s.open_out(path, GROUP).close()
         other = (*GROUP[:4], 64)
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute(
                 "INSERT INTO regret (match_id, ordinal, evaluator, max_depth, budget, reload, samples) VALUES ('a', 0, ?, ?, ?, ?, ?)",
                 other,

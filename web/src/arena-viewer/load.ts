@@ -11,6 +11,8 @@ import { NO_CERTAIN, openCertain } from "./certain.ts";
 import type { Certain } from "./certain.ts";
 import { openConsistency } from "./consistency.ts";
 import { openLuck } from "./luck.ts";
+import { assertProvenance } from "./provenance.ts";
+import type { DerivedPaths } from "./provenance.ts";
 import { openRegret } from "./regret.ts";
 import { readOnly } from "./read-only.ts";
 import { assertCurrentImport } from "../analysis/importer-hash.ts";
@@ -46,13 +48,6 @@ export const decodeLabelled = Schema.decodeUnknownSync(Schema.StructWithRest(Sch
 /** A seat row with its label read as the config the page groups and colours seats by. */
 export const withConfig = ({ label, ...rest }: ReturnType<typeof decodeLabelled>) => ({ ...rest, ...configOf(label) });
 
-export interface ArenaPaths {
-  readonly regret?: string | undefined;
-  readonly knowledge?: string | undefined;
-  readonly certain?: string | undefined;
-  readonly luck?: string | undefined;
-}
-
 export interface Arena {
   readonly seats: ReadonlyArray<Seat>;
   readonly decisions: Decisions;
@@ -62,9 +57,10 @@ export interface Arena {
   readonly luck: ReadonlyMap<string, number>;
 }
 
-/** With a regret database, seats carry their regret; with a knowledge database, the chamber patterns and odds and each config's consistency; with a certain-mistakes database, its rates and moves; with a luck database, the luck-adjusted ratings. */
-const loadFrom = (db: Database, paths: ArenaPaths): Arena => {
+/** With a regret database, seats carry their regret; with a knowledge database, the chamber patterns and odds and each config's consistency; with a certain-mistakes database, its rates and moves; with a luck database, the luck-adjusted ratings. Derived databases built from other inputs are refused. */
+const loadFrom = (db: Database, paths: DerivedPaths): Arena => {
   assertCurrentImport(db);
+  assertProvenance(db, paths);
 
   const regret = paths.regret === undefined ? null : openRegret(paths.regret);
 
@@ -94,7 +90,7 @@ const loadFrom = (db: Database, paths: ArenaPaths): Arena => {
 };
 
 /** The arena of `dbPath`, read once; the databases are closed when it returns. */
-export const openArena = (dbPath: string, paths: ArenaPaths = {}) =>
+export const openArena = (dbPath: string, paths: DerivedPaths = {}) =>
   Effect.try({
     try: () => readOnly(dbPath, (db) => loadFrom(db, paths)),
     catch: (cause) => ScriptError.make({ message: `cannot read ${dbPath}: ${String(cause)}`, exitCode: 1 }),

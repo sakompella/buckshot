@@ -160,6 +160,9 @@ The reasoning level requested from a model (off, low, medium, high, xhigh, max).
 **Cohort**:
 The group of matches the analysis lists and compares together, named in a tournament's config (such as "tournament 8"). The first tournaments' effort sweeps and cross-model games are cohorts too. The analysis leaderboard has one table per cohort, rated on one pooled fit. The site has one table for all configs.
 
+**Analysis database set**:
+The analysis database (`buckshot.sqlite`, the imported matches) and the databases derived from it: the regret file and the knowledge, certain-mistakes and luck databases. Analyses open it from one directory. Each derived database records the analysis database and regret file it was built from, and a set whose members disagree is refused. Code: `tools/arena/analysis/database_set.py`.
+
 **Round Elo**:
 The arena's rating. Each round is a game in one Bradley-Terry fit over every scored match: an Elo scale, one number per config, the depth-7 engine at 0, 90% intervals. The headline is luck-adjusted: the luck of each round's chance events (shots, loads, the coin for round 1, item deals and the shells items show) is taken out. A language-model config with fewer than 100 matches takes its Elo from play and move quality instead.
 It is not match Elo: +120 here is about +200 on match results.

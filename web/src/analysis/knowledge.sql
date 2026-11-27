@@ -1,5 +1,5 @@
 DROP TABLE IF EXISTS matches; DROP TABLE IF EXISTS players; DROP TABLE IF EXISTS decisions; DROP TABLE IF EXISTS clues;
-DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS deaths; DROP TABLE IF EXISTS problems;
+DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS deaths; DROP TABLE IF EXISTS problems; DROP TABLE IF EXISTS provenance;
 CREATE TABLE matches (match_id TEXT PRIMARY KEY, name TEXT, tournament TEXT, kind TEXT, status TEXT, disposition TEXT, code_hash TEXT, instructions_hash TEXT, seed INTEGER, seed_block_id TEXT, pairing INTEGER);
 CREATE TABLE players (match_id TEXT, player TEXT, position INTEGER, entrant TEXT, model TEXT, effort TEXT, PRIMARY KEY (match_id, player));
 CREATE TABLE decisions (

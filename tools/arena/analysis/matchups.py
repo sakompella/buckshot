@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Matchup analysis of the scored arena matches: ratings per cohort, pair effects, seat and starter effects.
 
-Reads the analysis database read-only and prints markdown tables. With --doc FILE the tables replace the text
+Reads the analysis database of the analysis database set (database_set.py) and prints markdown tables. With --doc FILE the tables replace the text
 between the tables markers of that file. Ratings come from one pooled fit over every scored match; kinds (see kind_of below) group matches only for pair effects and seat figures. Rating intervals
 are 90% bootstraps over seed blocks (`boot.LEVEL`), the other intervals 95%, drawn with a fixed RNG seed so a rerun prints the same numbers.
 
-    python3 tools/arena/analysis/matchups.py [--db PATH] [--draws N] [--doc FILE]
+    python3 tools/arena/analysis/matchups.py [--analysis DIR] [--db PATH] [--draws N] [--doc FILE]
 """
 
 import argparse
 import random
+import sqlite3
 import statistics
 from dataclasses import replace
 from pathlib import Path
@@ -17,12 +18,13 @@ from pathlib import Path
 import boot
 import bt
 import cv
+import database_set
 import seats
 import tournament3
 from configs import config_label
-from docs import splice_between_markers
+from docs import publish
 from fmt import frac, pct, pp, signed, span, table
-from load import DB, Game, blocks_of, cohorts, connect, require_current, scored_games
+from load import Game, blocks_of, cohorts, scored_games
 
 
 def kind_of(model_a: str, model_b: str) -> str:
@@ -586,17 +588,7 @@ def first_shooter_check(games: list[Game]) -> str:
 # ---- main
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--db")
-    parser.add_argument("--draws", type=int, default=boot.DRAWS)
-    parser.add_argument(
-        "--repeats", type=int, default=5, help="repeats of the 10-fold cross-validation"
-    )
-    parser.add_argument("--doc")
-    args = parser.parse_args()
-    require_current(args.db or DB)
-    db = connect(args.db) if args.db else connect()
+def report(db: sqlite3.Connection, draws: int, repeats: int) -> str:
     # An engine has no model: it stands for itself, so its matches are cross-model.
     model_of = {
         config_label(label): model or label
@@ -611,7 +603,7 @@ def main() -> None:
     ]
     by_cohort = cohorts(games)
     rng = random.Random(20261021)
-    pooled_text, pair_tables = pooled_ratings(games, by_cohort, args.draws, rng)
+    pooled_text, pair_tables = pooled_ratings(games, by_cohort, draws, rng)
     parts = [
         "### Schedule coverage\n",
         coverage(db, by_cohort),
@@ -621,19 +613,29 @@ def main() -> None:
         "Win share is the first-named entrant's. Difference is observed minus fitted, in percentage points. These are descriptive residuals of a regularized fit, not tests of a zero pair effect: the prior forces residuals (a pair at the end of a chain of pairs is pulled to its fit), so the bootstrap range is not a calibrated interval around zero. Pair effects are judged by the held-out test below. Every resample refits the pooled ratings.\n",
         *pair_tables.values(),
         "\n### Pair effects against ratings alone\n",
-        matchup_test(by_cohort, rng, args.draws, args.repeats),
+        matchup_test(by_cohort, rng, draws, repeats),
         "\n### Seat and round 1 starter\n",
         first_shooter_check(games),
         "",
-        seat_section(by_cohort, model_of, args.draws, rng),
+        seat_section(by_cohort, model_of, draws, rng),
         "\n### Tournament 3\n",
-        tournament3.report(tournament_games, args.draws, rng),
+        tournament3.report(tournament_games, draws, rng),
     ]
-    text = "\n".join(parts) + "\n"
-    if args.doc:
-        splice_between_markers(Path(args.doc), "tables", text)
-    else:
-        print(text)
+    return "\n".join(parts) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--draws", type=int, default=boot.DRAWS)
+    parser.add_argument(
+        "--repeats", type=int, default=5, help="repeats of the 10-fold cross-validation"
+    )
+    parser.add_argument("--doc", type=Path)
+    args = parser.parse_args()
+    with database_set.open_set(database_set.paths_from(args), "main") as databases:
+        text = report(databases.db, args.draws, args.repeats)
+    publish(text, args.doc, "tables")
 
 
 if __name__ == "__main__":

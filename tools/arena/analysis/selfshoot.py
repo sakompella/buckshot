@@ -3,9 +3,9 @@
 
 import argparse
 import json
+import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
@@ -13,12 +13,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TypedDict
 
+import database_set
 import numpy as np
-import regret
 from boot import DRAWS, TAIL, bounds
 from configs import config_effort
-from load import DB, REPO, connect, require_current, round_winners
-from regret import DERIVED
+from database_set import REPO, live_chance
+from load import round_winners
 from rules import POINT, ROUNDS
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
@@ -238,19 +238,17 @@ def search_self(own: int, opponent: int) -> SearchVote:
     return SearchVote.TIE
 
 
-def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[Shot]]:
+def load(db: sqlite3.Connection) -> tuple[list[Decision], list[Shot]]:
     decisions, shots = [], []
-    with closing(connect(str(regret_path), k=knowledge_path)) as db:
-        rows = db.execute(
-            """SELECT m.seed, p.model, p.effort, d.chamber IS NULL, d.shot, d.sawed, d.private_orders,
-                  json_extract(d.private_live_json, '$[0]'), json_extract(d.health_json, '$[1]._tag'),
-                  d.exact_key, r.regret, r.best_score, CASE WHEN d.shot IS NOT NULL THEN r.values_json END
-           FROM regret r
-           JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
-           JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
-           JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
+    rows = db.execute(
+        """SELECT m.seed, p.model, p.effort, d.chamber IS NULL, d.shot, d.sawed, d.private_orders, d.private_live_json,
+                  json_extract(d.health_json, '$[1]._tag'), d.exact_key, r.regret, r.best_score, CASE WHEN d.shot IS NOT NULL THEN r.values_json END
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           JOIN knowledge.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player
            WHERE r.status = 'searched'"""
-        ).fetchall()
+    ).fetchall()
     for (
         seed,
         model,
@@ -259,7 +257,7 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
         shot,
         sawed,
         orders,
-        live,
+        lives,
         jammed,
         position,
         regret_score,
@@ -272,13 +270,13 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
             own, opponent = shot_scores(values)
             missed_item = best > max(own, opponent)
             clean_shot = unknown and not sawed and jammed != "Jammed"
-            if clean_shot:
+            if clean_shot and (chance := live_chance(lives, orders)) is not None:
                 shots.append(
                     Shot(
                         seed,
                         model,
                         merged,
-                        Fraction(live, orders),
+                        chance,
                         shot == "self",
                         search_self(own, opponent),
                     )
@@ -289,24 +287,19 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
     return decisions, shots
 
 
-def seat_matches(
-    db_path: str, regret_path: Path, knowledge_path: Path
-) -> list[SeatMatch]:
-    with closing(connect(db_path)) as main:
-        won = {
-            match: Counter(winners.values())
-            for match, winners in round_winners(main).items()
-        }
-    with closing(connect(str(regret_path), k=knowledge_path)) as db:
-        rows = db.execute(
-            """SELECT r.match_id, p.player, m.seed, p.model, p.effort, AVG(r.regret)
-               FROM regret r
-               JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL AND m.seed BETWEEN ? AND ?
-               JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
-               JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
-               WHERE r.status = 'searched' GROUP BY r.match_id, p.player""",
-            (SHARED_SEED_START, SHARED_SEED_END),
-        ).fetchall()
+def seat_matches(db: sqlite3.Connection) -> list[SeatMatch]:
+    won = {
+        match: Counter(winners.values()) for match, winners in round_winners(db).items()
+    }
+    rows = db.execute(
+        """SELECT r.match_id, p.player, m.seed, p.model, p.effort, AVG(r.regret)
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL AND m.seed BETWEEN ? AND ?
+           JOIN knowledge.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player
+           WHERE r.status = 'searched' GROUP BY r.match_id, p.player""",
+        (SHARED_SEED_START, SHARED_SEED_END),
+    ).fetchall()
     return [
         SeatMatch(
             seed,
@@ -582,32 +575,31 @@ def g_study(seats: list[SeatMatch]) -> GStudyFindings:
     }
 
 
-def build(db_path: str, regret_path: Path, knowledge_path: Path) -> FindingsPayload:
-    regret.run_of(regret_path)
-    decisions, shots = load(regret_path, knowledge_path)
+def build(db: sqlite3.Connection) -> FindingsPayload:
+    decisions, shots = load(db)
     seeds = Seeds(d.seed for d in decisions)
     return {
         "generated": date.today().isoformat(),
         "headline": headline(decisions, shots, seeds),
         "curve": curve(shots, seeds),
         "sonnetEffort": sonnet_effort(shots, seeds),
-        "gStudy": g_study(seat_matches(db_path, regret_path, knowledge_path)),
+        "gStudy": g_study(seat_matches(db)),
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Write findings.json, the findings page's numbers, from the analysis databases."
+        description="Write findings.json, the findings page's numbers, from the analysis database set (database_set.py)."
     )
-    parser.add_argument("--db", default=DB)
-    parser.add_argument("--regret", type=Path, default=regret.PRODUCTION)
-    parser.add_argument("--knowledge", type=Path, default=DERIVED / "knowledge.sqlite")
+    database_set.add_arguments(parser)
     parser.add_argument(
         "--out", type=Path, default=REPO / "web/online/data/findings.json"
     )
     args = parser.parse_args()
-    require_current(args.db)
-    findings = build(args.db, args.regret, args.knowledge)
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "regret", "knowledge"
+    ) as databases:
+        findings = build(databases.db)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(findings, indent=2) + "\n", encoding="utf-8")
 

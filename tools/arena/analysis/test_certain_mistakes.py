@@ -4,10 +4,13 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import certain_mistakes as cm
-from testdb import KNOWLEDGE, REGRET, database, insert
+from database_set import open_set
+from testdb import KNOWLEDGE, REGRET, insert, paths, written
 
 
 def health(own=1, opponent=1):
@@ -75,51 +78,59 @@ DECISION_COLUMNS = (
 
 
 def write(directory: Path, decisions, clues=(), searched=()):
-    knowledge = database(directory / "knowledge.sqlite", KNOWLEDGE)
-    insert(knowledge, "matches", match_id="m1", status="completed", seed_block_id="b1")
-    insert(knowledge, "players", match_id="m1", player="A", model="opus", effort="high")
-    insert(knowledge, "players", match_id="m1", player="B", model="sol", effort="low")
-    for row in decisions:
-        insert(knowledge, "decisions", **dict(zip(DECISION_COLUMNS, row)))
-    for learned, ordinal, player, kind, position, shell in clues:
+    with written(directory / "knowledge.sqlite", KNOWLEDGE) as knowledge:
         insert(
-            knowledge,
-            "clues",
-            match_id="m1",
-            learned=learned,
-            ordinal=ordinal,
-            player=player,
-            kind=kind,
-            position=position,
-            shell=shell,
+            knowledge, "matches", match_id="m1", status="completed", seed_block_id="b1"
         )
-    knowledge.commit()
-    knowledge.close()
-    regret = database(directory / "regret.sqlite", REGRET)
-    # A regret file holds one run: with no searched decisions, a row for a decision the knowledge database lacks.
-    for ordinal, evaluator, values_json in list(searched) or [(999, "e", None)]:
         insert(
-            regret,
-            "regret",
-            match_id="m1",
-            ordinal=ordinal,
-            evaluator=evaluator,
-            max_depth=6,
-            budget=20000,
-            reload="static",
-            samples=0,
-            status="searched",
-            values_json=values_json,
+            knowledge, "players", match_id="m1", player="A", model="opus", effort="high"
         )
-    regret.commit()
-    regret.close()
-    return directory / "knowledge.sqlite", directory / "regret.sqlite"
+        insert(
+            knowledge, "players", match_id="m1", player="B", model="sol", effort="low"
+        )
+        for row in decisions:
+            insert(knowledge, "decisions", **dict(zip(DECISION_COLUMNS, row)))
+        for learned, ordinal, player, kind, position, shell in clues:
+            insert(
+                knowledge,
+                "clues",
+                match_id="m1",
+                learned=learned,
+                ordinal=ordinal,
+                player=player,
+                kind=kind,
+                position=position,
+                shell=shell,
+            )
+    with written(directory / "regret.sqlite", REGRET) as regret:
+        # A regret file holds one run: with no searched decisions, a row for a decision the knowledge database lacks.
+        for ordinal, evaluator, values_json in list(searched) or [(999, "e", None)]:
+            insert(
+                regret,
+                "regret",
+                match_id="m1",
+                ordinal=ordinal,
+                evaluator=evaluator,
+                max_depth=6,
+                budget=20000,
+                reload="static",
+                samples=0,
+                status="searched",
+                values_json=values_json,
+            )
+
+
+def load(directory: Path) -> tuple[list[cm.Decision], dict[str, str]]:
+    """The decisions of the test set in `directory`, and the inputs a certain-mistakes database built from them records."""
+    with open_set(paths(directory), "knowledge", "regret") as opened:
+        return cm.load(opened.db), opened.inputs()
 
 
 class CertainMistakes(unittest.TestCase):
     def load(self, decisions, clues=(), searched=()):
         with tempfile.TemporaryDirectory() as directory:
-            return cm.load(*write(Path(directory), decisions, clues, searched))
+            write(Path(directory), decisions, clues, searched)
+            return load(Path(directory))[0]
 
     def patterns(self, decisions, clues=()):
         return [(d.model, d.pattern, d.chose) for d in self.load(decisions, clues)]
@@ -260,13 +271,15 @@ class CertainMistakes(unittest.TestCase):
             decision(6, shot="self", known="2B"),
         ]
         with tempfile.TemporaryDirectory() as directory:
-            found = cm.load(*write(Path(directory), decisions))
+            write(Path(directory), decisions)
+            found, inputs = load(Path(directory))
             target = Path(directory) / "opportunities.sqlite"
-            cm.write_opportunities(found, target)
-            cm.write_opportunities(found, target)
-            db = sqlite3.connect(target)
-            rows = db.execute("SELECT * FROM opportunities ORDER BY ordinal").fetchall()
-            db.close()
+            cm.write_opportunities(found, target, inputs)
+            cm.write_opportunities(found, target, inputs)
+            with closing(sqlite3.connect(target)) as db:
+                rows = db.execute(
+                    "SELECT * FROM opportunities ORDER BY ordinal"
+                ).fetchall()
         self.assertEqual(
             rows,
             [
@@ -294,14 +307,14 @@ class CertainMistakes(unittest.TestCase):
             for n in range(5)
         ]
         with tempfile.TemporaryDirectory() as directory:
-            found = cm.load(*write(Path(directory), decisions))
+            write(Path(directory), decisions)
+            found, inputs = load(Path(directory))
             target = Path(directory) / "opportunities.sqlite"
-            cm.write_opportunities(found, target)
-            db = sqlite3.connect(target)
-            rows = db.execute(
-                "SELECT * FROM rates WHERE type = 'self_on_live' ORDER BY scope, model"
-            ).fetchall()
-            db.close()
+            cm.write_opportunities(found, target, inputs)
+            with closing(sqlite3.connect(target)) as db:
+                rows = db.execute(
+                    "SELECT * FROM rates WHERE type = 'self_on_live' ORDER BY scope, model"
+                ).fetchall()
         shown = {
             (scope, model, effort): cm.Rate(
                 opportunities, chose, None if lo is None else (lo, hi)
@@ -323,22 +336,23 @@ class CertainMistakes(unittest.TestCase):
 
 
 class Provenance(unittest.TestCase):
-    def test_opportunities_built_from_other_inputs_are_refused(self):
+    def test_a_certain_mistakes_database_from_another_regret_file_is_refused(self):
+        decisions = [
+            decision(0, chamber="Live", source="glass", shot="self"),
+            decision(1, chamber="Live", source="public", shot="opponent"),
+        ]
         with tempfile.TemporaryDirectory() as directory:
-            decisions = [
-                decision(0, chamber="Live", source="glass", shot="self"),
-                decision(1, chamber="Live", source="public", shot="opponent"),
-            ]
-            knowledge, regret = write(Path(directory), decisions)
-            target = Path(directory) / "opportunities.sqlite"
-            cm.write_opportunities(cm.load(knowledge, regret), target)
-            cm.require_matching(target, knowledge, regret)
-            (Path(directory) / "other").mkdir()
-            other_knowledge, other_regret = write(
-                Path(directory) / "other", decisions[:1]
-            )
-            with self.assertRaises(SystemExit):
-                cm.require_matching(target, other_knowledge, other_regret)
+            root = Path(directory)
+            write(root, decisions)
+            found, inputs = load(root)
+            cm.write_opportunities(found, paths(root).certain, inputs)
+            with open_set(paths(root), "knowledge", "regret", "certain"):
+                pass
+            (root / "other").mkdir()
+            write(root / "other", decisions, searched=[(0, "e", None)])
+            rescored = replace(paths(root), regret=root / "other" / "regret.sqlite")
+            with self.assertRaises(SystemExit), open_set(rescored, "regret", "certain"):
+                pass
 
 
 class Cells(unittest.TestCase):

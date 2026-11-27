@@ -2,6 +2,7 @@
 
 import itertools
 import unittest
+from contextlib import closing
 
 import aivat
 import numpy as np
@@ -23,33 +24,37 @@ class DeckTest(unittest.TestCase):
 
 class ShotTest(unittest.TestCase):
     def test_outcomes_follow_the_replayed_shots(self):
-        db = database(":memory:", ANALYSIS)
-        events(
-            db,
-            "m1",
-            ("Fired", {"shooter": 0, "target": 0, "shell": "Blank"}),
-            ("PickedUp", {"seat": 1}),
-            ("Fired", {"shooter": 1, "target": 0, "shell": "Live"}),
-        )
-        self.assertEqual(aivat.shot_outcomes(db), {"m1": [False, True]})
+        with closing(database(":memory:", ANALYSIS)) as db:
+            events(
+                db,
+                "m1",
+                ("Fired", {"shooter": 0, "target": 0, "shell": "Blank"}),
+                ("PickedUp", {"seat": 1}),
+                ("Fired", {"shooter": 1, "target": 0, "shell": "Live"}),
+            )
+            self.assertEqual(aivat.shot_outcomes(db), {"m1": [False, True]})
 
 
 class DealTest(unittest.TestCase):
     def deal(self, *grants: tuple[int, str]) -> tuple:
-        db = database(":memory:", ANALYSIS)
-        for position, socket in ((1, 0), (2, 1)):
-            insert(db, "match_seats", match_id="m1", position=position, socket=socket)
-        granted = [("Granted", {"seat": seat, "item": item}) for seat, item in grants]
-        events(
-            db,
-            "m1",
-            ("RoundBegan", {"round": 0, "health": 3, "first": 1}),
-            ("GrabbingBegan", {"seats": [0, 1]}),
-            *granted,
-            ("Loaded", {"load": {"live": 1, "blank": 2}}),
-            ("TurnGiven", {"seat": 1}),
-        )
-        return aivat.deals_of(db, {"m1": 0})
+        with closing(database(":memory:", ANALYSIS)) as db:
+            for position, socket in ((1, 0), (2, 1)):
+                insert(
+                    db, "match_seats", match_id="m1", position=position, socket=socket
+                )
+            granted = [
+                ("Granted", {"seat": seat, "item": item}) for seat, item in grants
+            ]
+            events(
+                db,
+                "m1",
+                ("RoundBegan", {"round": 0, "health": 3, "first": 1}),
+                ("GrabbingBegan", {"seats": [0, 1]}),
+                *granted,
+                ("Loaded", {"load": {"live": 1, "blank": 2}}),
+                ("TurnGiven", {"seat": 1}),
+            )
+            return aivat.deals_of(db, {"m1": 0})
 
     def test_a_grant_draws_from_the_items_under_both_caps(self):
         grants, deals = self.deal((0, "Saw"), (0, "Saw"), (1, "Jammer"))

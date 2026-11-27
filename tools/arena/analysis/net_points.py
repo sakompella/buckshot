@@ -9,7 +9,9 @@ A second table regresses the actual round margin of a match on its net points.
 Excluded matches (a DeepSeek seat) are left out entirely, as the viewer does. With --doc FILE the tables replace the
 text between the net-points markers of that file, and with --plots DIR two SVG plots are written.
 
-    python3 tools/arena/analysis/net_points.py [--db PATH] [--regret PATH] [--knowledge PATH]
+The analysis, regret and knowledge databases come from the analysis database set (database_set.py).
+
+    python3 tools/arena/analysis/net_points.py [--analysis DIR] [--db PATH] [--regret PATH] [--knowledge PATH]
         [--plots DIR] [--doc FILE]
 """
 
@@ -17,18 +19,18 @@ import argparse
 import itertools
 import math
 import random
+import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 import boot
 import bt
-import regret
+import database_set
 from configs import config_effort, effort_rank
-from docs import splice_between_markers
+from docs import publish
 from fmt import pct, table
-from load import DB, connect, require_current, round_winners
-from regret import DERIVED
+from load import round_winners
 from rules import POINT, ROUNDS, WIN
 from stats import pearson, spearman
 
@@ -85,27 +87,24 @@ class Loaded:
     incomplete: int  # finished matches with an agent decision that has no searched row: their totals would be too low, so they are left out
 
 
-def load(db_path: str, regret_path: Path, knowledge_path: Path) -> Loaded:
-    """Every finished two-seat match whose agent decisions all have a searched row, with its seats' points lost under the file's one run, and the rounds each seat won."""
-    regret.run_of(regret_path)
-    knowledge = connect(str(knowledge_path))
+def load(db: sqlite3.Connection) -> Loaded:
+    """Every finished two-seat match whose agent decisions all have a searched row, with its seats' points lost under the set's regret run, and the rounds each seat won."""
     seats: dict[str, list[tuple[int, str, str, str]]] = defaultdict(list)
-    for match, player, position, model, effort in knowledge.execute(
-        "SELECT p.match_id, p.player, p.position, p.model, p.effort FROM players p JOIN matches m ON m.match_id = p.match_id AND m.status = 'completed' AND m.disposition IS NULL"
+    for match, player, position, model, effort in db.execute(
+        "SELECT p.match_id, p.player, p.position, p.model, p.effort FROM knowledge.players p JOIN knowledge.matches m ON m.match_id = p.match_id AND m.status = 'completed' AND m.disposition IS NULL"
     ):
         seats[match].append((position, player, model, config_effort(model, effort)))
     blocks = {
         match: (block, name)
-        for match, block, name in knowledge.execute(
-            "SELECT match_id, seed_block_id, name FROM matches"
+        for match, block, name in db.execute(
+            "SELECT match_id, seed_block_id, name FROM knowledge.matches"
         )
     }
-    db = connect(str(regret_path), k=knowledge_path)
     rows = db.execute(
         """SELECT r.match_id, r.player, r.regret, r.ordinal
-           FROM regret r
-           JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed'
-           JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed'
+           JOIN knowledge.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
            WHERE r.status = 'searched'"""
     ).fetchall()
     lost: dict[tuple[str, str], list[int]] = defaultdict(
@@ -120,21 +119,20 @@ def load(db_path: str, regret_path: Path, knowledge_path: Path) -> Loaded:
     agent_decisions = Counter(
         {
             (match, player): n
-            for match, player, n in knowledge.execute(
+            for match, player, n in db.execute(
                 # A one-move menu is no choice: the scorer gives it no row (score_regret.wanted).
-                "SELECT match_id, player, COUNT(*) FROM decisions WHERE by_whom = 'agent' AND json_array_length(legal_json) > 1 GROUP BY match_id, player"
+                "SELECT match_id, player, COUNT(*) FROM knowledge.decisions WHERE by_whom = 'agent' AND json_array_length(legal_json) > 1 GROUP BY match_id, player"
             )
         }
     )
 
-    main = connect(db_path)
     seat_labels = {
         (match, player): name
-        for match, player, name in main.execute(
+        for match, player, name in db.execute(
             "SELECT match_id, player, label FROM match_seats"
         )
     }
-    winners_of = round_winners(main)
+    winners_of = round_winners(db)
     matches, incomplete = [], 0
     for match, found in seats.items():
         winners = winners_of[match]
@@ -663,14 +661,14 @@ def report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--db", default=DB)
-    parser.add_argument("--regret", type=Path, default=regret.PRODUCTION)
-    parser.add_argument("--knowledge", type=Path, default=DERIVED / "knowledge.sqlite")
+    database_set.add_arguments(parser)
     parser.add_argument("--plots", type=Path)
     parser.add_argument("--doc", type=Path)
     args = parser.parse_args()
-    require_current(args.db)
-    loaded = load(args.db, args.regret, args.knowledge)
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "regret", "knowledge"
+    ) as databases:
+        loaded = load(databases.db)
     rng = random.Random(SEED)
     elo = elo_of(loaded.matches)
     rows = config_rows(loaded.matches, elo, rng)
@@ -685,10 +683,7 @@ def main() -> None:
         args.plots.mkdir(parents=True, exist_ok=True)
         (args.plots / "points-lost-vs-elo.svg").write_text(elo_plot(rows))
         (args.plots / "margin-vs-net-points.svg").write_text(margin_plot(margin))
-    if args.doc is None:
-        print(text)
-    else:
-        splice_between_markers(args.doc, "net-points", text)
+    publish(text, args.doc, "net-points")
 
 
 if __name__ == "__main__":

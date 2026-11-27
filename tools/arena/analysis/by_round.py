@@ -2,23 +2,25 @@
 """Round win rate and mean regret per config, by round number.
 
 Round winners come from the replayed events in the analysis database. Regret comes from the regret and knowledge databases, as
-in regret.py. All three are opened read-only. With --doc FILE the tables replace the text between the by-round markers of that
+in regret.py. All three are read from the analysis database set (database_set.py). With --doc FILE the tables replace the text between the by-round markers of that
 file. A config is a model with its effort. Excluded matches (matches.disposition, as the importer sets it) and unfinished
 matches are left out.
 
-    python3 tools/arena/analysis/by_round.py [--db PATH] [--regret PATH] [--knowledge PATH] [--doc FILE]
+    python3 tools/arena/analysis/by_round.py [--analysis DIR] [--db PATH] [--regret PATH] [--knowledge PATH] [--doc FILE]
 """
 
 import argparse
+import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-import analysis_cli
+import database_set
 import regret
 from configs import EFFORTS, config_effort, effort_rank
+from docs import publish
 from fmt import pct, table
-from load import DB, connect, require_current, round_winners
+from load import round_winners
 from regret import Decision, points
 from rules import ROUNDS
 
@@ -31,17 +33,16 @@ class RoundResult:
     won: bool
 
 
-def load_results(db_path: str, knowledge_path: Path) -> list[RoundResult]:
+def load_results(db: sqlite3.Connection) -> list[RoundResult]:
     """Both seats of every round of the finished matches, with the seat's config and whether it won."""
-    knowledge = connect(str(knowledge_path))
     seats = defaultdict(dict)
-    for match, player, model, effort in knowledge.execute(
-        """SELECT p.match_id, p.player, p.model, p.effort FROM players p
-           JOIN matches m ON m.match_id = p.match_id AND m.status = 'completed' AND m.disposition IS NULL WHERE p.model IS NOT NULL"""
+    for match, player, model, effort in db.execute(
+        """SELECT p.match_id, p.player, p.model, p.effort FROM knowledge.players p
+           JOIN knowledge.matches m ON m.match_id = p.match_id AND m.status = 'completed' AND m.disposition IS NULL WHERE p.model IS NOT NULL"""
     ):
         seats[match][player] = (model, config_effort(model, effort))
     results = []
-    winners_of = round_winners(connect(db_path))
+    winners_of = round_winners(db)
     for match in seats:
         winners = winners_of[match]
         results += [
@@ -129,19 +130,15 @@ def report(results: list[RoundResult], decisions: list[Decision]) -> str:
 
 
 def main() -> None:
-    def build(args: argparse.Namespace) -> str:
-        require_current(args.db)
-        return report(
-            load_results(args.db, args.knowledge),
-            regret.load(args.regret, args.knowledge).decisions,
-        )
-
-    analysis_cli.main(
-        __doc__,
-        "by-round",
-        build,
-        lambda parser: parser.add_argument("--db", default=DB),
-    )
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--doc", type=Path)
+    args = parser.parse_args()
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "regret", "knowledge"
+    ) as databases:
+        text = report(load_results(databases.db), regret.load(databases.db).decisions)
+    publish(text, args.doc, "by-round")
 
 
 if __name__ == "__main__":

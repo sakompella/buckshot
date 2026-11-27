@@ -3,7 +3,8 @@
     python3 tools/arena/analysis/suite.py --out _work/arena/suite/positions.jsonl [--per-cell 20] [--seed 1]
 
 Cells are shells left (1, 2, 3, 4, 5+), whether the menu offers an item, and the score spread between the best and the
-worst move (under 2 points, 2 to 10, 10 or more), from the production regret file and the knowledge database. Each cell
+worst move (under 2 points, 2 to 10, 10 or more), from the analysis database set (database_set.py): the production regret file and
+the knowledge database. Each cell
 gives `--per-cell` decisions at random; every exact row whose recorded move lost is added on top, as stratum "exact".
 
 Each position carries the turn inputs of its player in that match, oldest first, each with the move the player made
@@ -21,14 +22,13 @@ import json
 import random
 import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
-from load import DB, connect
-from regret import DERIVED, PRODUCTION, run_of
+import database_set
 from rules import POINT
 
-KNOWLEDGE = DERIVED / "knowledge.sqlite"
 SHELLS = ("1", "2", "3", "4", "5+")
 SPREADS = ("<2", "2-10", "10+")
 
@@ -100,12 +100,11 @@ def turn_input(visible: str, delivered: str) -> str:
 def stored_conversation(source_dir: str, player: str) -> tuple[list[str], str]:
     """The turn inputs the player's conversation holds, in order, and the SHA-256 of its system message's sections and tools,
     after checking its start is the arena's: input, system, reply."""
-    store = sqlite3.connect(f"file:{source_dir}/session.sqlite?mode=ro", uri=True)
-    entries = [
-        json.loads(record)
-        for (record,) in store.execute("SELECT record FROM entries ORDER BY id")
-    ]
-    store.close()
+    with closing(database_set.read_only(Path(source_dir) / "session.sqlite")) as store:
+        entries = [
+            json.loads(record)
+            for (record,) in store.execute("SELECT record FROM entries ORDER BY id")
+        ]
     mine = [
         entry
         for entry in entries
@@ -205,40 +204,43 @@ def position(db: sqlite3.Connection, stratum: str, row: tuple, dumps: Path) -> d
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument("--db", default=DB)
-    parser.add_argument("--regret", default=str(PRODUCTION))
-    parser.add_argument("--knowledge", default=str(KNOWLEDGE))
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--per-cell", type=int, default=20)
-    parser.add_argument("--seed", type=int, default=1)
-    args = parser.parse_args()
-    run_of(Path(args.regret))
-    db = connect(args.db, regret=args.regret, knowledge=args.knowledge)
+def write_suite(db: sqlite3.Connection, out: Path, per_cell: int, seed: int) -> None:
     rows = population(db)
-    picked = draw(rows, args.per_cell, args.seed)
+    picked = draw(rows, per_cell, seed)
     sizes = defaultdict(int)
     for row in rows:
         sizes[cell_key(row)] += 1
         sizes["exact"] += row[6] == 1 and row[7] > 0
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w") as out:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w") as lines:
         for stratum, row in picked:
-            out.write(
+            lines.write(
                 json.dumps(
                     {
-                        **position(db, stratum, row, args.out.parent / "suite-bugs"),
+                        **position(db, stratum, row, out.parent / "suite-bugs"),
                         "stratum_size": sizes[stratum],
                     }
                 )
                 + "\n"
             )
     print(
-        f"{len(picked)} positions from {len(rows)} decisions in {len(sizes) - 1} cells ({sum(s == 'exact' for s, _ in picked)} exact) -> {args.out}"
+        f"{len(picked)} positions from {len(rows)} decisions in {len(sizes) - 1} cells ({sum(s == 'exact' for s, _ in picked)} exact) -> {out}"
     )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    database_set.add_arguments(parser)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--per-cell", type=int, default=20)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "regret", "knowledge"
+    ) as databases:
+        write_suite(databases.db, args.out, args.per_cell, args.seed)
 
 
 if __name__ == "__main__":

@@ -1,19 +1,13 @@
-"""Scored two-player matches (matches with other seat counts are left out) from the analysis database, with the cohort each belongs to and who started round 1.
+"""Scored two-player matches (matches with other seat counts are left out) from the analysis database (`main` of a database_set), with the cohort each belongs to and who started round 1.
 
 Only the columns the analysis needs are read: never match_seats.provenance_json, which holds account ids.
 """
 
-import os
 import sqlite3
-import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
-from pathlib import Path
 
 from configs import config_label
-
-REPO = Path(__file__).resolve().parents[3]
-DB = str(REPO / "_work/arena/analysis/buckshot.sqlite")
 
 
 @dataclass(frozen=True)
@@ -31,37 +25,6 @@ class Game:
     pot_first: float  # position 1's cash over the match's total cash
     starter: int  # the position, 1 or 2, whose player opens round 1
     first_shot: int  # the position of the first player to shoot in the match
-
-
-def connect(path: str = DB, **attached: str | Path) -> sqlite3.Connection:
-    """Opens `path` read-only, with each keyword's database attached read-only under that schema name."""
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    for schema, other in attached.items():
-        db.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{other}?mode=ro",))
-    return db
-
-
-def require_current(path: str) -> None:
-    """Stops unless every validated match in the analysis database was replayed by this checkout's importer, replay and rules code.
-
-    The hash is web/src/analysis/importer-hash.ts's, which prints it when run: the SHA-256 of the JSON object mapping each file the importer records to the SHA-256 of its code without comments and whitespace.
-    """
-    current = subprocess.run(
-        [os.environ.get("BUN", "bun"), str(REPO / "web/src/analysis/importer-hash.ts")],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    db = connect(path)
-    stale = db.execute(
-        "SELECT name, validated_with FROM matches WHERE replay_status = 'validated' AND validated_with IS NOT ? LIMIT 3",
-        (current,),
-    ).fetchall()
-    db.close()
-    if stale:
-        raise SystemExit(
-            f"{path} was validated by other replay or rules code (now {current}); re-import it. Such as: {stale}"
-        )
 
 
 def round_one_starters(db: sqlite3.Connection) -> dict[str, str]:

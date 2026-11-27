@@ -223,7 +223,14 @@ test("a database validated by other replay or rules code is refused, by the Type
     const { source } = probeTournament(root, "medium");
     const database = join(root, "analysis.sqlite");
     importTournaments({ database, sources: [source] });
-    const python = () => Bun.spawnSync(["python3", "-c", `import sys; sys.path.insert(0, "${join(import.meta.dir, "../../tools/arena/analysis")}"); import load; load.require_current("${database}")`], { stderr: "pipe" });
+
+    const opening = [
+      `import sys; sys.path.insert(0, "${join(import.meta.dir, "../../tools/arena/analysis")}")`,
+      "from dataclasses import replace; from pathlib import Path; import database_set as d",
+      `with d.open_set(replace(d.Paths.under(), main=Path("${database}")), "main"): pass`,
+    ];
+
+    const python = () => Bun.spawnSync(["python3", "-c", opening.join("\n")], { stderr: "pipe" });
     const db = openAnalysis(database);
 
     assertCurrentImport(db);

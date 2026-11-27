@@ -7,29 +7,30 @@ from resampling seed blocks (boot.py). Regret is first made comparable across ro
 all moves of the same model, kind (shot or item move) and shells left, so a round with more long chambers or more item moves does not
 look better or worse for that alone. A seat counts for a delta only if it moved (or played) in both rounds.
 
-Reads the analysis database for round winners, and the regret, knowledge and certain-mistakes databases, all read only. Excluded
+Reads the analysis database for round winners, and the regret, knowledge and certain-mistakes databases, all from the analysis
+database set (database_set.py). Excluded
 matches (a DeepSeek seat) and unfinished matches are left out. With --doc FILE the tables replace the text between the round-improvement markers of
 that file, and with --svg DIR the figures are written there.
 
-    python3 tools/arena/analysis/round_improvement.py [--db PATH] [--regret PATH] [--knowledge PATH] [--mistakes PATH] [--doc FILE] [--svg DIR]
+    python3 tools/arena/analysis/round_improvement.py [--analysis DIR] [--db PATH] [--regret PATH] [--knowledge PATH] [--mistakes PATH] [--doc FILE] [--svg DIR]
 """
 
 import argparse
 import math
 import random
+import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import fmean, stdev
 
+import database_set
 from boot import DRAWS, bounds
-from certain_mistakes import require_matching
 from configs import config_effort, effort_rank
-from docs import splice_between_markers
+from docs import publish
 from fmt import table
-from load import DB, connect, require_current, round_winners
-from regret import DERIVED, PRODUCTION, run_of
+from load import round_winners
 from rules import POINT, ROUNDS
 
 FEWEST_SEATS = 80  # seats with a regret in both rounds below which a config is shown but not tested
@@ -76,23 +77,18 @@ class Estimate:
     p: float  # two-sided, from a normal curve on the resamples' spread
 
 
-def load_moves(
-    regret_path: Path, knowledge_path: Path, mistakes_path: Path, db_path: str
-) -> list[Move]:
-    run_of(regret_path)
-    require_matching(mistakes_path, knowledge_path, regret_path)
-    db = connect(str(regret_path), k=knowledge_path, c=mistakes_path)
+def load_moves(db: sqlite3.Connection) -> list[Move]:
     rows = db.execute(
         """SELECT r.match_id, r.ordinal, d.player, p.model, p.effort, m.seed_block_id, d.round + 1, d.remaining, d.shot IS NOT NULL, r.regret,
                   o.outcome = 'mistake'
-           FROM regret r
-           JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
-           JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
-           JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
-           LEFT JOIN c.opportunities o ON o.match_id = r.match_id AND o.ordinal = r.ordinal AND o.type = 'self_on_live'
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           JOIN knowledge.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player
+           LEFT JOIN certain.opportunities o ON o.match_id = r.match_id AND o.ordinal = r.ordinal AND o.type = 'self_on_live'
            WHERE r.status = 'searched'""",
     ).fetchall()
-    winners = round_winners(connect(db_path))
+    winners = round_winners(db)
     moves = []
     for (
         match,
@@ -597,17 +593,14 @@ def config_figure(rows: list[Row]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--db", default=DB)
-    parser.add_argument("--regret", type=Path, default=PRODUCTION)
-    parser.add_argument("--knowledge", type=Path, default=DERIVED / "knowledge.sqlite")
-    parser.add_argument(
-        "--mistakes", type=Path, default=DERIVED / "certain-mistakes.sqlite"
-    )
+    database_set.add_arguments(parser)
     parser.add_argument("--doc", type=Path)
     parser.add_argument("--svg", type=Path, help="directory for the two figures")
     args = parser.parse_args()
-    require_current(args.db)
-    moves = load_moves(args.regret, args.knowledge, args.mistakes, args.db)
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "regret", "knowledge", "certain"
+    ) as databases:
+        moves = load_moves(databases.db)
     values = seat_values(moves)
     if args.svg is not None:
         rng = random.Random(0)
@@ -619,10 +612,7 @@ def main() -> None:
             config_figure(config_rows(values, rng))
         )
     text_ = report(moves)
-    if args.doc is None:
-        print(text_)
-    else:
-        splice_between_markers(args.doc, "round-improvement", text_)
+    publish(text_, args.doc, "round-improvement")
 
 
 if __name__ == "__main__":

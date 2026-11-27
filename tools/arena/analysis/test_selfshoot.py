@@ -8,7 +8,18 @@ from typing import NamedTuple
 
 import numpy as np
 import selfshoot as ss
-from testdb import ANALYSIS, KNOWLEDGE, REGRET, database, events, insert, rounds
+from database_set import Paths, open_set
+from testdb import (
+    ANALYSIS,
+    KNOWLEDGE,
+    REGRET,
+    database,
+    events,
+    insert,
+    paths,
+    rounds,
+    written,
+)
 
 SEEDS = ss.Seeds(range(1, 31))
 
@@ -377,7 +388,7 @@ class GStudy(unittest.TestCase):
         self.assertGreater(g["ratioTop14"], 0.0)
 
 
-def world(directory: str):
+def world(directory: str) -> Paths:
     configs = [
         ("claude-sonnet-5-5", "max"),
         ("claude-sonnet-5-5", "off"),
@@ -482,11 +493,12 @@ def world(directory: str):
     for db in (main, knowledge, out):
         db.commit()
         db.close()
-    return (
-        str(base / "buckshot.sqlite"),
-        base / "regret.sqlite",
-        base / "knowledge.sqlite",
-    )
+    return paths(base)
+
+
+def seat_matches(files: Paths) -> list[ss.SeatMatch]:
+    with open_set(files, "main", "regret", "knowledge") as opened:
+        return ss.seat_matches(opened.db)
 
 
 class Recorded(NamedTuple):
@@ -569,14 +581,12 @@ class Load(unittest.TestCase):
         for db in (knowledge, out):
             db.commit()
             db.close()
-        return Path(directory) / "regret.sqlite", Path(directory) / "knowledge.sqlite"
 
     def load(self, *decisions: Recorded, **kwargs):
         with tempfile.TemporaryDirectory() as directory:
-            regret_path, knowledge_path = self.one_match(
-                directory, *decisions, **kwargs
-            )
-            return ss.load(regret_path, knowledge_path)
+            self.one_match(directory, *decisions, **kwargs)
+            with open_set(paths(Path(directory)), "regret", "knowledge") as opened:
+                return ss.load(opened.db)
 
     def test_a_clean_unknown_chamber_shot_is_read_with_its_odds_and_the_searchs_preference(
         self,
@@ -648,8 +658,7 @@ class Load(unittest.TestCase):
 class Panel(unittest.TestCase):
     def test_seat_matches_carry_mean_points_and_the_share_of_rounds_won(self):
         with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            seats = ss.seat_matches(db, regret_path, knowledge_path)
+            seats = seat_matches(world(directory))
         self.assertEqual(len(seats), 8 * 10 * 2)
         self.assertEqual({s.seed for s in seats}, set(range(3000, 3008)))
         first = next(
@@ -662,20 +671,20 @@ class Panel(unittest.TestCase):
 
     def test_seeds_off_the_panel_are_left_out(self):
         with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            knowledge = database(Path(knowledge_path), "")
-            knowledge.execute("UPDATE matches SET seed = 5 WHERE seed = 3000")
-            knowledge.commit()
-            knowledge.close()
-            seats = ss.seat_matches(db, regret_path, knowledge_path)
+            files = world(directory)
+            with written(files.knowledge, "") as knowledge:
+                knowledge.execute("UPDATE matches SET seed = 5 WHERE seed = 3000")
+            seats = seat_matches(files)
         self.assertEqual(len(seats), 7 * 10 * 2)
 
 
 class Build(unittest.TestCase):
     def built(self):
-        with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            return ss.build(db, regret_path, knowledge_path)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            open_set(world(directory), "main", "regret", "knowledge") as opened,
+        ):
+            return ss.build(opened.db)
 
     def test_the_findings_have_the_page_schema(self):
         found = self.built()

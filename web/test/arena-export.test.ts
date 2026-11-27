@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { importTournaments } from "../src/analysis/import.ts";
 import { openArena } from "../src/arena-viewer/load.ts";
 import { privacyViolations } from "../src/arena-viewer/privacy.ts";
+import { fingerprintOf, writeProvenance } from "../src/arena-viewer/provenance.ts";
+import type { Input } from "../src/arena-viewer/provenance.ts";
 import { playFauxRun } from "./faux-run.ts";
 import { readManifest } from "./json-file.ts";
 
@@ -139,8 +141,8 @@ test("the export refuses to replace a directory it did not write, and replaces o
   expect([again.code, again.stderr]).toEqual([0, ""]);
 });
 
-/** A luck file with a zero correction for each of these seats of the exported match. */
-const luckFile = (players: ReadonlyArray<string>): string => {
+/** A luck file with a zero correction for each of these seats of the exported match, recording `provenance` when given. */
+const luckFile = (players: ReadonlyArray<string>, provenance?: Readonly<Partial<Record<Input, string>>>): string => {
   const path = join(mkdtempSync(join(root, "luck-")), "luck.sqlite");
   const source = new Database(database, { readonly: true });
   const [match] = source.query<{ readonly id: string }, []>("select id from matches").all();
@@ -152,6 +154,8 @@ const luckFile = (players: ReadonlyArray<string>): string => {
   db.run("create table luck (match_id text, player text, correction real)");
 
   for (const player of players) { db.query("insert into luck values (?, ?, 0)").run(match?.id ?? "", player); }
+
+  if (provenance !== undefined) { writeProvenance(db, provenance); }
 
   db.close();
 
@@ -169,6 +173,16 @@ test("the export needs a luck file that covers both seats of every scored match,
 
   expect([covered.code, covered.stderr]).toEqual([0, ""]);
   expect(readFileSync(join(out, "manifest.json"), "utf8")).toMatch(/"sources":\{"luck":"sha256:[0-9a-f]{64}","certain":null\}/);
+});
+
+test("a luck file built from another analysis database is refused, and one from this database is read", () => {
+  const source = new Database(database, { readonly: true });
+  const main = fingerprintOf(source, "main");
+
+  source.close();
+
+  expect(Effect.runSync(openArena(database, { luck: luckFile(["A", "B"], { main }) })).luck.size).toBe(2);
+  expect(() => Effect.runSync(openArena(database, { luck: luckFile(["A", "B"], { main: "another" }) }))).toThrow("disagree on their main input");
 });
 
 const latencyOf = (path: string) => Effect.runSync(openArena(path)).seats.map(({ lat }) => lat);
