@@ -60,12 +60,20 @@ class Dataset(unittest.TestCase):
             np.testing.assert_array_equal(one[key], threaded[key], key)
         other = generate_sft_dataset(25, seats=3, seed=10, **SMALL)
         self.assertFalse(np.array_equal(one["obs"], other["obs"]))
+        softmax = generate_sft_dataset(25, seats=2, seed=4, expert_play_prob=0.0, explore_temp=0.05, **SMALL)
+        softmax_threaded = generate_sft_dataset(
+            25, seats=2, seed=4, expert_play_prob=0.0, explore_temp=0.05, **(SMALL | {"num_threads": 3})
+        )
+        for key in softmax:
+            np.testing.assert_array_equal(softmax[key], softmax_threaded[key], key)
 
     def test_invalid_configs_raise_value_error(self) -> None:
         for bad in (
             {"seats": 5},
             {"seats": 3, "reload_samples": 2},
             {"expert_play_prob": 1.5},
+            {"explore_temp": -0.1},
+            {"explore_temp": float("nan")},
             {"depth": 0},
             {"budget": 0},
         ):

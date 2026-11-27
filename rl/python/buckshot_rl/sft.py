@@ -56,6 +56,7 @@ class SFTConfig:
     reload_samples: int = 0
     pruning: bool = False
     expert_play_prob: float = 0.5
+    explore_temp: float = 0.0
     skip_forced: bool = True
     num_threads: int = 0
     load_data: str | None = None
@@ -93,6 +94,7 @@ def load_dataset(config: SFTConfig, log: bool = True) -> dict[str, np.ndarray]:
             reload_samples=config.reload_samples,
             pruning=config.pruning,
             expert_play_prob=config.expert_play_prob,
+            explore_temp=config.explore_temp,
             skip_forced=config.skip_forced,
             seed=config.seed,
             num_threads=config.num_threads,

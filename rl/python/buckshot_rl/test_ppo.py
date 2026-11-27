@@ -18,8 +18,8 @@ HAVE_PUFFER = HAVE_TORCH and importlib.util.find_spec("pufferlib") is not None
 if HAVE_TORCH:
     import torch
 
-    from buckshot_rl.policy import MASKED_LOGIT, BuckshotPolicy, load_checkpoint
-    from buckshot_rl.ppo import PPOConfig, evaluate_vs_random, train_ppo
+    from buckshot_rl.policy import MASKED_LOGIT, BuckshotPolicy, load_checkpoint, save_checkpoint
+    from buckshot_rl.ppo import PPOConfig, evaluate_vs_random, parse_args, train_ppo
 
 
 def random_batch(rows: int, seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -138,6 +138,73 @@ class Training(unittest.TestCase):
         result = evaluate_vs_random(policy, seats=4, rounds=1, episodes=20, num_envs=8)
         self.assertEqual(result["episodes"], 20)
         self.assertTrue(-1 <= result["mean_return"] <= 1)
+
+    def test_pinned_anchors_greedy_pool_and_critic_warmup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            anchor_path = os.path.join(tmp, "anchor.pt")
+            ckpt_path = os.path.join(tmp, "ckpt.pt")
+            save_checkpoint(anchor_path, BuckshotPolicy(hidden=32))
+            for frac in (0.0, 0.5, 1.0):
+                config = PPOConfig(
+                    mode="self-play",
+                    seats=2,
+                    rounds=1,
+                    num_envs=8,
+                    num_steps=16,
+                    total_timesteps=8 * 16 * 3,
+                    hidden=32,
+                    opponent_pool_size=1,
+                    opponent_pool_every=1,
+                    pin_init_opponent=True,
+                    anchor_checkpoints=(anchor_path,),
+                    opponent_greedy_frac=frac,
+                    critic_warmup_updates=1,
+                    eval_every=3,
+                    eval_episodes=8,
+                    checkpoint_out=ckpt_path,
+                )
+                self.check(config)
+
+            init_path = os.path.join(tmp, "init.pt")
+            init_policy = BuckshotPolicy(hidden=32)
+            save_checkpoint(init_path, init_policy)
+            warm_cfg = PPOConfig(
+                mode="self-play",
+                seats=2,
+                rounds=1,
+                num_envs=8,
+                num_steps=16,
+                total_timesteps=8 * 16 * 2,
+                hidden=32,
+                init_checkpoint=init_path,
+                opponent_pool_size=2,
+                critic_warmup_updates=2,
+                eval_every=0,
+            )
+            trained, history = train_ppo(warm_cfg, log=False)
+            self.assertEqual(len(history), 2)
+            for name, param in trained.named_parameters():
+                orig = init_policy.state_dict()[name]
+                if name.startswith("actor"):
+                    torch.testing.assert_close(param, orig, rtol=0, atol=0)
+            critic_changed = any(
+                not torch.equal(param, init_policy.state_dict()[name])
+                for name, param in trained.named_parameters()
+                if name.startswith("critic")
+            )
+            self.assertTrue(critic_changed)
+
+            parsed = parse_args(["--no-pin-init-opponent", "--anchor-checkpoint", anchor_path, "--anchor-checkpoint", init_path])
+            self.assertFalse(parsed.pin_init_opponent)
+            self.assertEqual(parsed.anchor_checkpoints, (anchor_path, init_path))
+
+        for bad in (
+            PPOConfig(mode="vs-random", anchor_checkpoints=("a.pt",)),
+            PPOConfig(mode="self-play", opponent_greedy_frac=1.5),
+            PPOConfig(mode="self-play", critic_warmup_updates=-1),
+        ):
+            with self.assertRaises(ValueError):
+                train_ppo(bad, log=False)
 
 
 @unittest.skipUnless(HAVE_PUFFER, "needs torch and pufferlib")

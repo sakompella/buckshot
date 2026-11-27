@@ -62,6 +62,13 @@ class PPOConfig:
     opponent_pool_size: int = 0
     # Updates between snapshots added to the opponent pool.
     opponent_pool_every: int = 10
+    # Pin the initial policy permanently in self-play pools alongside extra anchors.
+    pin_init_opponent: bool = True
+    anchor_checkpoints: tuple[str, ...] = ()
+    # Fraction of opponent envs per rollout playing greedy argmax instead of T=1 sampling.
+    opponent_greedy_frac: float = 0.5
+    # Initial updates with the actor frozen so the critic warms up before policy steps.
+    critic_warmup_updates: int = 0
     # Updates between evaluations against random seats; 0 for none.
     eval_every: int = 10
     eval_episodes: int = 512
@@ -128,7 +135,12 @@ def evaluate_vs_random(
 
 
 def ppo_update(
-    policy: BuckshotPolicy, optimizer: torch.optim.Optimizer, batch: dict[str, np.ndarray], config: PPOConfig, device: torch.device
+    policy: BuckshotPolicy,
+    optimizer: torch.optim.Optimizer,
+    batch: dict[str, np.ndarray],
+    config: PPOConfig,
+    device: torch.device,
+    actor_frozen: bool = False,
 ) -> dict[str, float]:
     """`update_epochs` passes of clipped PPO over the batch's closed transitions."""
     obs, masks, priv_obs, actions, old_logprobs, advantages, returns = tensors(
@@ -149,6 +161,18 @@ def ppo_update(
         order = torch.randperm(size, device=device)
         for start in range(0, size, minibatch):
             idx = order[start : start + minibatch]
+            if actor_frozen:
+                values = policy.value(obs[idx], priv_obs[idx] if policy.asymmetric else None)
+                value_loss = 0.5 * (values - returns[idx]).pow(2).mean()
+                loss = config.vf_coef * value_loss
+                optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(policy.parameters(), config.max_grad_norm)
+                optimizer.step()
+                with torch.no_grad():
+                    totals["value_loss"] += value_loss.item()
+                count += 1
+                continue
             _, logprobs, entropy, values = policy.get_action_and_value(obs[idx], masks[idx], priv_obs[idx], actions[idx])
             logratio = logprobs - old_logprobs[idx]
             ratio = logratio.exp()
@@ -188,9 +212,13 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
     """Trains a policy, fresh or from `config.init_checkpoint`; returns it and one stats dict per update."""
     if config.mode not in MODES:
         raise ValueError(f"mode {config.mode!r} is not one of {MODES}")
-    pool_size = config.opponent_pool_size if config.mode == "self-play" else 0
-    if config.mode == "vs-random" and config.opponent_pool_size > 0:
-        raise ValueError("--opponent-pool-size needs --mode self-play")
+    if not (0.0 <= config.opponent_greedy_frac <= 1.0):
+        raise ValueError(f"opponent_greedy_frac must be in 0..=1, not {config.opponent_greedy_frac}")
+    if config.critic_warmup_updates < 0:
+        raise ValueError(f"critic_warmup_updates must be non-negative, not {config.critic_warmup_updates}")
+    if config.mode == "vs-random" and (config.opponent_pool_size > 0 or config.anchor_checkpoints):
+        raise ValueError("--opponent-pool-size and --anchor-checkpoint need --mode self-play")
+    use_pool = config.mode == "self-play" and (config.opponent_pool_size > 0 or bool(config.anchor_checkpoints))
     device = resolve_device(config.device)
     torch.manual_seed(config.seed)
     rng = np.random.default_rng(config.seed)
@@ -209,9 +237,18 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
     policy, config = initial_policy(config, device, log)
     optimizer = torch.optim.Adam(policy.parameters(), lr=config.lr, eps=1e-5)
     recorder = RolloutRecorder(config.num_envs, config.num_steps)
-    pool: deque[BuckshotPolicy] = deque([frozen_copy(policy)], maxlen=pool_size) if pool_size else deque()
+    anchors: list[BuckshotPolicy] = []
+    snapshots: deque[BuckshotPolicy] = deque(maxlen=config.opponent_pool_size) if config.opponent_pool_size > 0 else deque()
+    if use_pool:
+        if config.pin_init_opponent:
+            anchors.append(frozen_copy(policy))
+        for path in config.anchor_checkpoints:
+            anchor, _ = load_checkpoint(path, device)
+            anchors.append(frozen_copy(anchor))
+        if not anchors:
+            snapshots.append(frozen_copy(policy))
     # The seat each environment trains, or None where every seat trains.
-    learner_seats = np.arange(config.num_envs) % config.seats if pool_size else None
+    learner_seats = np.arange(config.num_envs) % config.seats if use_pool else None
     # The seat whose returns are reported: the controlled or learning seat.
     tracked = np.zeros(config.num_envs, np.int64) if controlled is not None else learner_seats
     running = np.zeros((config.num_envs, MAX_SEATS), np.float64)
@@ -222,7 +259,9 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
     started = time.perf_counter()
     for update in range(1, updates + 1):
         recorder.begin()
-        opponents = rng.integers(len(pool), size=config.num_envs) if pool else None
+        opponents_pool = [*anchors, *snapshots] if use_pool else []
+        opponents = rng.integers(len(opponents_pool), size=config.num_envs) if opponents_pool else None
+        opponent_greedy = rng.random(config.num_envs) < config.opponent_greedy_frac if opponents_pool else None
         episode_returns: list[float] = []
         for _ in range(config.num_steps):
             seats = env.acting_seats.copy()
@@ -231,9 +270,14 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
                 obs, masks, priv_obs = tensors(device, env.obs, env.action_masks, env.priv_obs)
                 actions, logprobs, _, values = policy.get_action_and_value(obs, masks, priv_obs)
                 if opponents is not None and record is not None:
+                    assert opponent_greedy is not None
                     for k in np.unique(opponents[~record]):
-                        rows = torch.as_tensor(np.flatnonzero(~record & (opponents == k)), device=device)
-                        actions[rows] = pool[k].get_action_and_value(obs[rows], masks[rows], priv_obs[rows])[0]
+                        mask_k = ~record & (opponents == k)
+                        rows = torch.as_tensor(np.flatnonzero(mask_k), device=device)
+                        opp_logits = opponents_pool[k].logits(obs[rows], masks[rows])
+                        greedy_k = torch.as_tensor(opponent_greedy[mask_k], device=device)
+                        sampled_k = torch.distributions.Categorical(logits=opp_logits).sample()
+                        actions[rows] = torch.where(greedy_k, opp_logits.argmax(-1), sampled_k)
             actions_np = actions.cpu().numpy()
             recorder.act(
                 seats, env.obs, env.action_masks, env.priv_obs, actions_np, logprobs.cpu().numpy(), values.cpu().numpy(), record=record
@@ -253,12 +297,12 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
 
         batch = recorder.batch(config.gamma, config.gae_lambda)
         stats: dict[str, Any] = {"update": update, "env_steps": update * per_update, "transitions": len(batch["actions"])}
-        stats |= ppo_update(policy, optimizer, batch, config, device)
+        stats |= ppo_update(policy, optimizer, batch, config, device, actor_frozen=update <= config.critic_warmup_updates)
         stats["sps"] = stats["env_steps"] / (time.perf_counter() - started)
         if episode_returns:
             stats["episode_return"] = float(np.mean(episode_returns))
-        if pool and update % config.opponent_pool_every == 0:
-            pool.append(frozen_copy(policy))
+        if use_pool and config.opponent_pool_size > 0 and update % config.opponent_pool_every == 0:
+            snapshots.append(frozen_copy(policy))
         if config.eval_every and (update % config.eval_every == 0 or update == updates):
             result = evaluate_vs_random(
                 policy,
@@ -290,14 +334,18 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=defaults.rounds)
     parser.add_argument("--reward-mode", choices=("round_win", "match_win", "pot_share"), default=defaults.reward_mode)
     parser.add_argument("--asymmetric", action=argparse.BooleanOptionalAction, default=defaults.asymmetric)
+    parser.add_argument("--pin-init-opponent", action=argparse.BooleanOptionalAction, default=defaults.pin_init_opponent)
+    parser.add_argument("--anchor-checkpoint", action="append", dest="anchor_checkpoints", default=[])
     parser.add_argument("--device", default=defaults.device, help="auto, cpu, cuda or any torch device")
     for name, value in asdict(defaults).items():
         flag = "--" + name.replace("_", "-")
-        if name in {"mode", "seats", "rounds", "reward_mode", "asymmetric", "device"}:
+        if name in {"mode", "seats", "rounds", "reward_mode", "asymmetric", "pin_init_opponent", "anchor_checkpoints", "device"}:
             continue
         kind = str if name in {"checkpoint_out", "init_checkpoint"} else type(value)
         parser.add_argument(flag, type=kind, default=value)
-    return PPOConfig(**vars(parser.parse_args(argv)))
+    parsed = vars(parser.parse_args(argv))
+    parsed["anchor_checkpoints"] = tuple(parsed["anchor_checkpoints"])
+    return PPOConfig(**parsed)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -59,9 +59,13 @@ pub struct SftConfig {
     /// Off searches every move exactly; on proves the other moves no better.
     pub pruning: bool,
     /// The chance that the match goes on with the search's best move rather
-    /// than a uniformly random legal one, so the rows cover the positions the
-    /// search reaches and others.
+    /// than an exploratory move, so the rows cover the positions the search
+    /// reaches and others.
     pub expert_play_prob: f32,
+    /// When taking an exploratory move (`1 - expert_play_prob`), `0` picks a
+    /// uniformly random legal move; `> 0` samples from a softmax over the
+    /// search's scores (`exp((score - best_score) / explore_temp)`).
+    pub explore_temp: f32,
     /// Skips decisions with a single legal move (they are still played).
     pub skip_forced: bool,
     pub seed: u64,
@@ -79,6 +83,7 @@ impl Default for SftConfig {
             reload_samples: 0,
             pruning: false,
             expert_play_prob: 0.5,
+            explore_temp: 0.0,
             skip_forced: true,
             seed: 0,
             num_threads: 0,
@@ -388,6 +393,7 @@ struct Shared {
     limits: Limits,
     /// The chance of the best move, out of `1 << 24`.
     expert_odds: u32,
+    explore_temp: f32,
     skip_forced: bool,
     seed: u64,
 }
@@ -437,6 +443,9 @@ pub fn generate_sft_dataset(num_samples: usize, config: SftConfig) -> Result<Sft
     if !(0.0..=1.0).contains(&config.expert_play_prob) {
         return invalid(format!("expert_play_prob must be in 0..=1, not {}", config.expert_play_prob));
     }
+    if !(config.explore_temp.is_finite() && config.explore_temp >= 0.0) {
+        return invalid(format!("explore_temp must be finite and non-negative, not {}", config.explore_temp));
+    }
     let reload = match NonZero::new(config.reload_samples) {
         None => Reload::Static,
         Some(_) if table != Table::TwoSeats => {
@@ -468,6 +477,7 @@ pub fn generate_sft_dataset(num_samples: usize, config: SftConfig) -> Result<Sft
             budget: config.budget,
         },
         expert_odds: odds(config.expert_play_prob),
+        explore_temp: config.explore_temp,
         skip_forced: config.skip_forced,
         seed: config.seed,
     };
@@ -535,13 +545,9 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
             Request::Choose(menu) if shared.skip_forced && menu.len() <= 1 => 0,
             Request::Choose(menu) => {
                 let me = menu.seat();
-                let (row, best) = label(shared, &state, &observer, &logs[me.index()], &menu)?;
+                let (row, choice) = label(shared, &state, &observer, &logs[me.index()], &menu, &mut rng)?;
                 rows.push(row);
-                if rng.below(1 << 24) < shared.expert_odds {
-                    best
-                } else {
-                    rng.below(u32::try_from(menu.len()).unwrap_or(u32::MAX))
-                }
+                choice
             }
             Request::Finished | Request::Stuck => return Err(EnvError::Stuck(index)),
         };
@@ -559,8 +565,8 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
     Ok(rows)
 }
 
-/// The row of the decision at `state` for the menu's seat, and the menu index of the search's best move.
-fn label(shared: &Shared, state: &State, observer: &Observer, log: &[Heard], menu: &Menu) -> Result<(Row, u32), EnvError> {
+/// The row of the decision at `state` for the menu's seat, and the menu index played next.
+fn label(shared: &Shared, state: &State, observer: &Observer, log: &[Heard], menu: &Menu, rng: &mut Rng) -> Result<(Row, u32), EnvError> {
     let me = menu.seat();
     let view = observer.view(&shared.rules, state, me);
     let line = encode_position_line(shared.table, true, me, &view.board, log);
@@ -597,10 +603,37 @@ fn label(shared: &Shared, state: &State, observer: &Observer, log: &[Heard], men
         .ok_or_else(|| refused(format!("no line for the best move {}", analysed.best)))?;
     row.best_action = action_of(best)?;
     row.move_scores = scores;
-    let choice = menu
+    let best_choice = menu
         .find(best.r#move)
         .and_then(|at| u32::try_from(at).ok())
         .ok_or_else(|| refused(format!("the best move {:?} is not on the menu", best.r#move)))?;
+    let choice = if rng.below(1 << 24) < shared.expert_odds {
+        best_choice
+    } else if shared.explore_temp == 0.0 {
+        rng.below(u32::try_from(menu.len()).unwrap_or(u32::MAX))
+    } else {
+        let best_score = f64::from(fraction(best.score));
+        let temp = f64::from(shared.explore_temp);
+        let weights: Vec<f64> = analysed
+            .lines
+            .iter()
+            .map(|scored| ((f64::from(fraction(scored.score)) - best_score) / temp).exp())
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let threshold = (f64::from(rng.below(1 << 24)) / f64::from(1u32 << 24)) * total;
+        let mut acc = 0.0;
+        let mut chosen_line = best;
+        for (scored, weight) in analysed.lines.iter().zip(weights) {
+            acc += weight;
+            if acc >= threshold {
+                chosen_line = scored;
+                break;
+            }
+        }
+        menu.find(chosen_line.r#move)
+            .and_then(|at| u32::try_from(at).ok())
+            .ok_or_else(|| refused(format!("the sampled move {:?} is not on the menu", chosen_line.r#move)))?
+    };
     Ok((row, choice))
 }
 
@@ -906,6 +939,24 @@ mod tests {
         };
         check(&generate_sft_dataset(10, sampled).unwrap(), 10);
         assert_eq!(generate_sft_dataset(0, sampled).unwrap(), SftDataset::default());
+
+        let softmax = SftConfig {
+            seats: 2,
+            depth: 2,
+            budget: 2_000,
+            expert_play_prob: 0.0,
+            explore_temp: 0.05,
+            seed: 5,
+            num_threads: 1,
+            ..SftConfig::default()
+        };
+        let soft_one = generate_sft_dataset(25, softmax).unwrap();
+        check(&soft_one, 25);
+        assert_eq!(
+            soft_one,
+            generate_sft_dataset(25, SftConfig { num_threads: 4, ..softmax }).unwrap(),
+            "softmax exploration differs across threads"
+        );
     }
 
     #[test]
@@ -925,6 +976,18 @@ mod tests {
             },
             SftConfig {
                 expert_play_prob: f32::NAN,
+                ..base
+            },
+            SftConfig {
+                explore_temp: -0.1,
+                ..base
+            },
+            SftConfig {
+                explore_temp: f32::NAN,
+                ..base
+            },
+            SftConfig {
+                explore_temp: f32::INFINITY,
                 ..base
             },
             SftConfig {

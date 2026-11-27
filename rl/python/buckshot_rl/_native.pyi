@@ -95,6 +95,7 @@ def generate_sft_dataset(
     reload_samples: int = 0,
     pruning: bool = False,
     expert_play_prob: float = 0.5,
+    explore_temp: float = 0.0,
     skip_forced: bool = True,
     seed: int = 0,
     num_threads: int = 0,
