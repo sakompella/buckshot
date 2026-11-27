@@ -39,6 +39,7 @@ mod branch;
 mod domain;
 mod items;
 mod machine;
+mod parity;
 mod point;
 mod rules;
 mod state;

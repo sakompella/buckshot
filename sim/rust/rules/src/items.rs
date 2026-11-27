@@ -6,6 +6,7 @@ use arrayvec::ArrayVec;
 
 use crate::branch::B;
 use crate::domain::{AmountRule, Config, Direction, Gun, Item, ItemRule, Items, Ring, Seat, Seats, Shell, Slot, Slots, Table};
+use crate::parity::{self, STRICT};
 use crate::rules;
 use crate::state::{Grabs, Jam, Players, SeatRecord, State};
 
@@ -47,11 +48,6 @@ fn read<T: Copy>(ring: &Ring<T>, seat: Seat, fallback: T) -> T {
     ring.get(seat).unwrap_or(fallback)
 }
 
-/// Bend is strict: it evaluates both sides of `&&` and `||`. The trace build
-/// does too, to record Bend's branches; the others skip the pool checks whose
-/// result cannot change the answer.
-const STRICT: bool = cfg!(feature = "trace");
-
 /// `keep`: runs `on_keep` when the element is kept in the result list.
 pub(crate) fn keep(kept: bool, on_keep: impl FnOnce()) {
     if kept {
@@ -89,15 +85,7 @@ fn slots_items(slots: Slots) -> impl Iterator<Item = Option<Item>> {
     Slot::ORDER.into_iter().map(move |slot| slots.get(slot))
 }
 
-/// `occupied`. The trace build walks the slots, as Bend does, to record its branches.
-fn occupied(slots: Slots) -> u32 {
-    if !cfg!(feature = "trace") {
-        return slots.occupied();
-    }
-    occupied_walk(slots)
-}
-
-/// [`occupied`] as Bend walks it.
+/// `occupied` as Bend walks it; [`parity::occupied`] picks it or the fast path.
 pub(crate) fn occupied_walk(slots: Slots) -> u32 {
     let mut count = 0u32;
     let mut found = slots_items(slots);
@@ -143,15 +131,7 @@ fn copies_one(found: Option<Item>, item: Item) -> u32 {
     }
 }
 
-/// `slots.copies`. The trace build walks the slots, as Bend does, to record its branches.
-fn slots_copies(slots: Slots, item: Item) -> u32 {
-    if !cfg!(feature = "trace") {
-        return slots.copies(item);
-    }
-    slots_copies_walk(slots, item)
-}
-
-/// [`slots_copies`] as Bend walks it.
+/// `slots.copies` as Bend walks it; [`parity::slots_copies`] picks it or the fast path.
 pub(crate) fn slots_copies_walk(slots: Slots, item: Item) -> u32 {
     slots_items(slots).fold(0u32, |total, found| total.saturating_add(copies_one(found, item)))
 }
@@ -296,7 +276,7 @@ fn seat_copies(players: &Players, seat: Seat, item: Item) -> u32 {
             return 0;
         }
     }
-    slots_copies(seat_slots(players, seat), item)
+    parity::slots_copies(seat_slots(players, seat), item)
 }
 
 /// `owned`: copies in the slots plus the held item.
@@ -344,53 +324,7 @@ fn stock_counted(rule: ItemRule, dealt: bool, state: &State, seat: Seat, item: I
     }
 }
 
-/// Each item's copies `seat` owns (`owned`), by rank.
-fn owned_counts(players: &Players, grabs: &Grabs, seat: Seat) -> [u32; Item::ORDER.len()] {
-    let mut counts = [0u32; Item::ORDER.len()];
-    let held = seat_slots(players, seat).items().chain(seat_holding(grabs, seat));
-    for item in held {
-        if let Some(count) = usize::try_from(item.rank()).ok().and_then(|rank| counts.get_mut(rank)) {
-            *count = count.saturating_add(1);
-        }
-    }
-    counts
-}
-
-/// [`pool`] from every item's counts at once, for the build without the trace.
-pub(crate) fn pool_counted(config: &Config, state: &State, seat: Seat) -> Items {
-    let table = config.table();
-    let rules = rules::world_rules_ref(config, &state.world);
-    let mut owns = [0u32; Item::ORDER.len()];
-    let mut totals = [0u32; Item::ORDER.len()];
-    for at in table.seats().iter() {
-        let counts = owned_counts(&state.players, &state.grabs, at);
-        if at == seat {
-            owns = counts;
-        }
-        for (sum, count) in totals.iter_mut().zip(counts) {
-            *sum = sum.saturating_add(count);
-        }
-    }
-    let mut pool = Items::EMPTY;
-    for ((item, own), total) in Item::ORDER.into_iter().zip(owns).zip(totals) {
-        let rule = rules.item(item);
-        if rule.enabled && item.dealt_at(table) && own < rule.per_player && total < rule.on_table {
-            pool = pool.with(item);
-        }
-    }
-    pool
-}
-
-/// `pool`: the items `seat` may still be granted, in item order. Held items
-/// count against both caps. The trace build walks Bend's branches.
-pub(crate) fn pool(config: &Config, state: &State, seat: Seat) -> Items {
-    if !cfg!(feature = "trace") {
-        return pool_counted(config, state, seat);
-    }
-    pool_walk(config, state, seat)
-}
-
-/// [`pool`] as Bend walks it.
+/// `pool` (with `pool.go`) as Bend walks it; [`parity::pool`] picks it or the fast path.
 pub(crate) fn pool_walk(config: &Config, state: &State, seat: Seat) -> Items {
     let table = config.table();
     let rules = rules::world_rules_ref(config, &state.world);
@@ -433,7 +367,7 @@ fn stocked(config: &Config, state: &State, seat: Seat) -> bool {
 /// `begin.can`: a new round ignores health and full slots.
 fn begin_can(new_round: bool, hp: u32, slots: Slots) -> bool {
     let living = rules::alive(hp);
-    let room = occupied(slots) < 8;
+    let room = parity::occupied(slots) < 8;
     new_round || (living && room)
 }
 
@@ -548,7 +482,7 @@ pub(crate) fn grab_needs(config: &Config, state: &State) -> Needs {
 /// `placing.last`: the placing seat still holds its item here.
 pub(crate) fn placing_last(config: &Config, state: &State, seat: Seat) -> bool {
     let grabs = &state.grabs;
-    let last_slot = occupied(seat_slots(&state.players, seat)).saturating_add(1) == 8;
+    let last_slot = parity::occupied(seat_slots(&state.players, seat)).saturating_add(1) == 8;
     let enough = seat_granted(grabs, seat) >= state.world.item_amount;
     let full = last_slot || enough;
     let empty_pool = (STRICT || !full) && !stocked(config, state, seat);

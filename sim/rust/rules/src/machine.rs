@@ -10,6 +10,7 @@ use crate::domain::{
     Slots, prize,
 };
 use crate::items::{self, GrabOption};
+use crate::parity;
 use crate::rules::{self, JamResult};
 use crate::state::{Batch, Deck, Decks, FirstDeathCheck, Grabs, Jam, Phase, SeatRecord, State, World, players_seat};
 use crate::{Answer, IdleOption, Notes, Stepped};
@@ -463,7 +464,7 @@ fn grab_takes(options: &[GrabOption]) -> bool {
 }
 
 /// `seats.after`: the seats after `after` in socket order, cycling, `after` last.
-fn seats_after(seats: &[Seat], after: Seat) -> Seats {
+pub(crate) fn seats_after(seats: &[Seat], after: Seat) -> Seats {
     let mut before = Seats::EMPTY;
     let mut rest = seats;
     loop {
@@ -486,36 +487,8 @@ fn seats_after(seats: &[Seat], after: Seat) -> Seats {
     }
 }
 
-/// [`grab_act`] without building every seat's options, for the build without
-/// the trace: a seat's first option is a put exactly when it grabs, holds an
-/// item and has an empty slot, and its options are a lone take exactly when
-/// it grabs, holds nothing and its intake is open while distributing.
-pub(crate) fn grab_act_direct(config: &Config, state: &State, after: Seat) -> Distribution {
-    let grabs = &state.grabs;
-    let grabbing = |seat| grabs.grabbing.get(seat).unwrap_or(false);
-    let holding = |seat| grabs.holding.get(seat).flatten();
-    if grabbing(after) && holding(after).is_some() {
-        let slots = items::seat_slots(&state.players, after);
-        if let Some(slot) = Slot::ORDER.into_iter().find(|slot| slots.get(*slot).is_none()) {
-            return Distribution::Placing { seat: after, slot };
-        }
-    }
-    let takes = |seat| grabbing(seat) && holding(seat).is_none() && grabs.intake.get(seat).unwrap_or(false) && grabs.distributing;
-    seats_after(config.table().seats().as_slice(), after)
-        .iter()
-        .find(|seat| takes(*seat))
-        .map_or(Distribution::NoTaker, |seat| Distribution::Taking { seat })
-}
-
-/// `grab.act` with `grab.act.own` and `grab.taker`. The trace build walks Bend's branches.
-fn grab_act(config: &Config, state: &State, after: Seat) -> Distribution {
-    if !cfg!(feature = "trace") {
-        return grab_act_direct(config, state, after);
-    }
-    grab_act_walk(config, state, after)
-}
-
-/// [`grab_act`] as Bend walks it, building every seat's options.
+/// `grab.act` with `grab.act.own` and `grab.taker`, as Bend walks it, building
+/// every seat's options; [`parity::grab_act`] picks it or the fast path.
 pub(crate) fn grab_act_walk(config: &Config, state: &State, after: Seat) -> Distribution {
     let needs = items::grab_needs(config, state);
     if let Some(GrabOption::PutAt { slot }) = needs.of(after).first() {
@@ -541,7 +514,7 @@ fn grab_continue(config: &Config, state: &State, after: Seat) -> Distribution {
     let holders = items::holders(&state.grabs);
     if state.grabs.distributing || holders {
         branch!(B::SimpleMainGrabContinueReadyAny);
-        grab_act(config, state, after)
+        parity::grab_act(config, state, after)
     } else {
         branch!(B::SimpleMainGrabContinueReadyFalseFalse);
         Distribution::Loading
@@ -612,7 +585,7 @@ fn grab_loop(r: &mut Run<'_>, fuel: u32, next: Distribution) {
             (Some(rest), Distribution::Taking { seat }) => {
                 branch!(B::SimpleMainGrabLoopSuccTaking);
                 r.state.grabs = items::grabs_stop_intake(r.state.grabs, seat);
-                let pool = items::pool(r.config, r.state, seat);
+                let pool = parity::pool(r.config, r.state, seat);
                 grab_pool(r, seat, pool);
                 fuel = rest;
                 next = grab_next(r.config, r.state, pool, seat);

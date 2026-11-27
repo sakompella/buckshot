@@ -33,6 +33,8 @@ Production regret scoring runs the Rust search.
    order and default round, and Rust checks both.
 2. Branch traces (`cargo trace-test`). With the `trace` feature, Rust records
    each Bend branch it takes, and the replay compares that trace with Bend's.
+   It takes Bend's walk where the other builds take a fast path
+   (`rules/src/parity.rs`), and asserts that both give the same value.
    `rules/tests/trace-coverage.json` lists the branches that no tape reaches,
    each with a reason, and the list must equal what the replay finds.
 3. Branch map (`cargo branch-map check`). A Bend change makes `ids.rs` stale.
