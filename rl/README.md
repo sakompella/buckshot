@@ -14,6 +14,10 @@ its pre-commit hooks and its vendored lockfile, and none of them cover `rl/`.
 | `core/` | `buckshot-env`: safe Rust (`#![forbid(unsafe_code)]`). Actions, observations, rewards and the vector. |
 | `py/` | `buckshot-env-py`: the PyO3 module `buckshot_rl._native` (a cdylib). |
 | `python/buckshot_rl/` | `BuckshotVecEnv`, the Python wrapper, and its tests. |
+| `python/buckshot_rl/policy.py` | `BuckshotPolicy`: masked actor, asymmetric critic, checkpoints (PyTorch). |
+| `python/buckshot_rl/rollout.py` | `RolloutRecorder`: per-seat transitions and GAE for self-play (NumPy). |
+| `python/buckshot_rl/ppo.py` | Masked PPO trainer and `evaluate_vs_random` (`python -m buckshot_rl.ppo`). |
+| `python/buckshot_rl/puffer.py` | `BuckshotPufferEnv` and `train_puffer` over PufferLib 3 (`python -m buckshot_rl.puffer`). |
 | `build.sh` | Builds `py/` in release and copies it to `python/buckshot_rl/_native.so`. |
 | `bench.py` | Steps per second under random legal actions. |
 | `pyproject.toml` | maturin metadata for a wheel of `py/` and `python/`. |
@@ -35,6 +39,29 @@ The dev shell sets its own `PYTHONPATH`, so pass `-t rl/python` to unittest
 or set `PYTHONPATH` inside the shell (`env PYTHONPATH=...`). `pyproject.toml`
 builds the same module and the Python sources as a wheel with maturin
 (`uvx maturin build --release -i $(command -v python3)` from `rl/`).
+
+The extension uses Python's stable ABI (PyO3's `abi3-py311`), so one build
+loads on every CPython from 3.11 up: the `_native.so` that `build.sh` makes
+with the dev shell's 3.14 also imports on 3.12, and a wheel is tagged
+`cp311-abi3`.
+
+`import buckshot_rl` needs only NumPy. `BuckshotPolicy`, `train_ppo`,
+`PPOConfig`, `evaluate_vs_random`, `load_checkpoint` and `save_checkpoint`
+load PyTorch on first use, and `BuckshotPufferEnv` and `train_puffer`
+PufferLib as well. The dev shell has neither, so their tests skip there; to
+run them, use a virtual environment:
+
+```bash
+uv venv --python 3.12 /tmp/rl-venv
+uv pip install --python /tmp/rl-venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+nix develop -c uv pip install --python /tmp/rl-venv/bin/python "./rl[puffer]"   # builds the wheel with the dev shell's Rust
+# PufferLib (see "PufferLib" below): needs torch installed first, and compiles its C environments.
+uv pip install --python /tmp/rl-venv/bin/python setuptools wheel cython numpy
+# Its setup.py downloads raylib and box2d with urllib: with uv's own Pythons on NixOS, point
+# SSL_CERT_FILE at /etc/ssl/certs/ca-certificates.crt.
+uv pip install --python /tmp/rl-venv/bin/python --no-build-isolation --no-deps pufferlib==3.0.0
+/tmp/rl-venv/bin/python -m unittest discover -s rl/python/buckshot_rl -t rl/python -v
+```
 
 ## What an environment is
 
@@ -101,3 +128,108 @@ its return. `rewards[env]` is `seat_rewards[env, c]` for a controlled seat
 `c`; in self-play it is the column of the seat whose action was just played
 (nonzero only when that seat chooses again next, or at the end of the match),
 so self-play training should read `seat_rewards` and `acting_seats`.
+
+## Training
+
+`python -m buckshot_rl.ppo` is a self-contained masked PPO (NumPy, PyTorch
+and this package). `--help` lists every option with its default.
+
+```bash
+python -m buckshot_rl.ppo --mode vs-random --seats 2 --rounds 1 --device auto
+python -m buckshot_rl.ppo --mode self-play --seats 4 --rounds 3 --reward-mode match_win \
+    --num-envs 1024 --num-steps 64 --total-timesteps 50000000 \
+    --opponent-pool-size 8 --opponent-pool-every 10 --eval-every 20 --checkpoint-out ckpt.pt
+```
+
+`--total-timesteps` counts environment steps: every decision of every seat,
+the frozen opponents' included. Every `--eval-every` updates the policy plays
+`--eval-episodes` matches at seat 0 against uniformly random seats
+(`evaluate_vs_random`, greedy); a match counts as won when the seat's return
+is positive. The checkpoint (`--checkpoint-out`, written at each evaluation
+and at the end) loads with `buckshot_rl.load_checkpoint(path)`, which returns
+the policy and the saved config.
+
+### The policy
+
+`BuckshotPolicy` has two MLPs with orthogonal initialization. The actor reads
+`obs` alone and sets the logits of illegal actions to `-1e9` (not `-inf`, so
+the log-softmax and its gradients stay finite); a masked action is never
+sampled. With `--asymmetric` (the default) the critic reads
+`[obs, priv_obs]`: the hidden state sharpens the values, and so the
+advantages, while the policy that is played never sees it. The tests check
+that changing `priv_obs` changes neither the actor's logits nor its
+gradients. `--no-asymmetric` gives the critic `obs` only.
+
+### Self-play credit assignment
+
+In self-play one policy plays every seat, and consecutive decisions in an
+environment belong to different seats. `RolloutRecorder` (`rollout.py`)
+builds each seat's own trajectory. A seat's transition opens when it acts
+and closes when it acts again (reward `seat_rewards[env, seat]`, next value
+the critic's value of that decision) or when the match ends (`terminals`,
+`done`, next value 0). GAE then runs along each seat's decisions, so `gamma`
+and `lambda` discount per decision of that seat, not per step of the table.
+At the end of a rollout the acting seat's transition bootstraps from the
+decision in front of it; the other seats' transitions are still open and
+carry into the next rollout, which trains them when they close. Under a
+controlled seat every decision is that seat's, and this is ordinary GAE.
+
+`--opponent-pool-size K > 0` trains one seat per environment (`env % seats`)
+against frozen snapshots: the pool keeps the last `K` (a copy every
+`--opponent-pool-every` updates, starting with the initial policy), and each
+environment draws one per rollout for its other seats. `K = 0` is symmetric
+self-play, where every seat learns.
+
+### PufferLib
+
+`BuckshotPufferEnv` is a native `pufferlib.PufferEnv` (PufferLib 3.0.0). Each
+environment is one agent whose observation row is
+`[obs | action_mask | priv_obs]` (`priv_obs` only when asymmetric), a flat
+`Box`; `BuckshotPolicy.forward` and `forward_eval` unpack it and return
+masked logits, which PufferLib's sampler uses as they are. PufferLib's
+`rewards`, `terminals` and `truncations` are the native vector's outputs,
+written in place.
+
+`train_puffer` and `python -m buckshot_rl.puffer` train with `PuffeRL`
+against random seats (`controlled_seat=0`), from PufferLib's
+`config/default.ini` with Adam. They refuse self-play: `PuffeRL` runs GAE
+along each row as one agent, and in self-play a row's seat changes every
+turn. Self-play trains with `buckshot_rl.ppo`.
+
+PufferLib's metadata pins `gymnasium<=0.29.1` (and 3.0.0 `numpy<2`), which
+cannot install beside this package, so the `puffer` extra lists only what
+`pufferlib.pufferl` imports, and PufferLib itself installs without its
+dependencies, after PyTorch:
+
+```bash
+pip install "./rl[puffer]"
+pip install setuptools wheel cython
+pip install --no-build-isolation --no-deps pufferlib==3.0.0
+python -m buckshot_rl.puffer --seats 2 --rounds 1 --num-envs 256 --total-timesteps 1000000 --checkpoint-out puffer.pt
+```
+
+PufferLib 3.0.0 has side effects to know of: `import pufferlib` links
+`resources` into the working directory, `import pufferlib.pufferl` turns
+every `RuntimeWarning` in the process into an error, and `PuffeRL` writes
+checkpoints under `--data-dir` (default `experiments/`).
+
+### Google Colab
+
+The wheel builds from a clone of the whole repository (`rl/` compiles
+against `sim/rust/rules`), with Rust from rustup. Pick a GPU runtime, then:
+
+```python
+!curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+import os
+os.environ["PATH"] += ":/root/.cargo/bin"
+!git clone <this repository> buckshot
+!pip install "./buckshot/rl[train]"
+!python -m buckshot_rl.ppo --device cuda --mode self-play --seats 2 --rounds 3 \
+    --num-envs 2048 --num-steps 64 --total-timesteps 50000000 --num-threads 0 \
+    --opponent-pool-size 8 --checkpoint-out /content/ckpt.pt
+```
+
+`--num-threads 0` steps the environments on every core. Colab ships PyTorch,
+so `[train]` only adds what is missing. From Python, the same run is
+`train_ppo(PPOConfig(...))`, and `evaluate_vs_random(policy, ...)` scores a
+loaded checkpoint.
