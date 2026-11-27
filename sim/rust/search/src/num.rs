@@ -55,12 +55,6 @@ mod ops {
             Self(widen(x))
         }
 
-        /// `F32.from_nat` of a length: the Nat cut to a U32, then rounded.
-        #[must_use]
-        pub fn from_len(n: usize) -> Self {
-            Self(widen(len_u32(n)))
-        }
-
         /// `F32.to_u32`: the floor of a value in `[1, 2^32)`, else 0 (NaN included).
         #[must_use]
         pub fn to_u32(self) -> u32 {

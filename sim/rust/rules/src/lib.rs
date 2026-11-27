@@ -10,6 +10,9 @@
 //! The `seats-2-4` feature (default) holds every table; `seats-2` holds only
 //! the two-seat table, so a ring stores two seats.
 //!
+//! [`view`] projects what one seat sees (its board and its log) and what the
+//! player's belief reads from them; the machine itself never calls it.
+//!
 //! [`step`] is infallible and trusts its caller: the [`Answer`] token must come
 //! from the state's own [`Request`] (a precondition the types do not enforce,
 //! since tokens can be made and reused). [`step_event`] is for external input:
@@ -47,6 +50,7 @@ mod state;
 mod stepper;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod view;
 
 #[cfg(feature = "trace")]
 pub use branch::take_trace;
@@ -57,8 +61,7 @@ pub use domain::{
 pub use enum_map::EnumMap;
 pub use machine::{initial, start, step};
 pub use point::request;
-pub use rules::{alive, load_actual, load_next, predecessor, world_load_rule};
-pub use state::{Batch, Deck, Decks, FirstDeathCheck, Grabs, Jam, Phase, Players, SeatRecord, State, World, players_seat};
+pub use state::{Batch, Deck, Decks, FirstDeathCheck, Grabs, Jam, Phase, Players, SeatRecord, State, World};
 pub use stepper::Stepper;
 
 /// A whole move as the agent tools name it (simple/state.bend `Move`).

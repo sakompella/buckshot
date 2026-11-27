@@ -69,6 +69,7 @@
 "domain.rs:Items::nth" = "the n-th set bit of the packed item set; Bend's nth over the pool list is exempt"
 "parity.rs" = "the fast paths the untraced build takes in place of Bend's walks, and the switch to them; the trace build takes each walk and asserts the fast path equals it"
 "lib.rs:Notes::push" = "bounded note log; capacity is a Rust representation limit"
+"view.rs" = "what one seat sees and what the player's belief reads from it (simple/point.bend board, player/belief.bend); the machine never calls it, so no rules branch runs here"
 "lib.rs:answer_idle:match event" = "wrong event kind for an Idle menu: a Rust-only error, Bend answers are untyped"
 "lib.rs:answer_request:match event" = "wrong event kind for a Draw request: a Rust-only error, Bend answers are untyped"
 "lib.rs:answer_request:match event #2" = "wrong event kind for a Choose request: a Rust-only error, Bend answers are untyped"

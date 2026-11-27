@@ -10,6 +10,7 @@
 //! (the encoder writes none). Those are a [`ParseError`], never a panic or a
 //! silent cut.
 
+use buckshot_rules::view::{Board, Briefcase, Counter, GunView, Heard, Mode, RoundView, SeatView, Stage};
 use buckshot_rules::{
     AmountRule, Config, Damage, Direction, EnumMap, GameEvent, HealthRule, Item, ItemRule, Load, LoadRule, Ring, RoundRules, RuleError,
     Seat, Seats, Secret, Shell, ShellRule, Slot, Slots, Table,
@@ -17,75 +18,6 @@ use buckshot_rules::{
 
 /// The most shells a load holds; the search takes no board with a longer one shown.
 pub(crate) const MAX_SHELLS: u32 = 10;
-
-/// One log entry as one seat heard it (domain.bend `Heard`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Heard {
-    Witnessed(GameEvent),
-    Learned(Secret),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoundView {
-    pub index: u32,
-    pub rounds: u32,
-    pub health: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Counter {
-    Unjammed { health: u32 },
-    Jammed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Briefcase {
-    NotGrabbing,
-    Grabbing,
-    Holding(Item),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeatView {
-    pub counter: Counter,
-    pub slots: Slots,
-    pub cash: u32,
-    pub briefcase: Briefcase,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GunView {
-    pub shown: Load,
-    pub remaining: u32,
-    pub sawed: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Idle,
-    Aiming,
-    Jamming,
-    Stealing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    Setup,
-    Distributing,
-    Loading,
-    Playing { seat: Seat, mode: Mode },
-    MatchOver,
-}
-
-/// What every seat sees of the table (domain.bend `Board`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Board {
-    pub round: RoundView,
-    pub views: Ring<SeatView>,
-    pub gun: GunView,
-    pub direction: Direction,
-    pub stage: Stage,
-}
 
 /// The searcher's view of a match: the config, the board, its log and its seat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,9 +376,10 @@ pub fn parse(line: &str) -> Result<Position, ParseError> {
 
 #[cfg(test)]
 mod tests {
+    use buckshot_rules::view::Heard;
     use buckshot_rules::{GameEvent, Load, Table};
 
-    use super::{Heard, ParseError, parse};
+    use super::{ParseError, parse};
 
     /// A two-seat board at an Idle turn of seat 1, up to where the log's count goes.
     const BOARD: &str = "2 1 1 0 3 3 0 0 3 0 0 0 0 0 0 0 0 0 0 0 3 0 0 0 0 0 0 0 0 0 0 1 1 2 0 0 3 1 0";

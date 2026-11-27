@@ -73,16 +73,16 @@ exclude_re = [
 
 # Equivalent field deletions. cargo-mutants 27.1 does not apply exclude_re (or
 # -E) to "delete field" mutants, so these still show as missed:
-# state_of overwrites these from the board after replaying the log.
-#   'delete field (round_index|round_health) from struct Records expression in world_event'
-#   'delete field shown from struct Records expression in world_event'
+# idle_state overwrites these from the board after replaying the log.
+#   'delete field (round_index|round_health) from struct World expression in world_event'
+#   'delete field shown from struct World expression in world_event'
 # The round's first Loaded sets load_index to 0 whatever it was (load_next(true, _)).
-#   'delete field load_index from struct Records expression in world_event'
+#   'delete field load_index from struct World expression in world_event'
 # It only decides who starts the next round, and a won round is a leaf.
-#   'delete field checking_first_death from struct Records expression in world_event'
+#   'delete field checking_first_death from struct World expression in world_event'
 # The log replays the same counters the board shows (a board and log of one game).
-#   'delete field (round_index|round_health|shown) from struct Records expression in state_of'
+#   'delete field (round_index|round_health|shown) from struct World expression in idle_state'
 # No logged event changes cash, so the view's cash is already there.
-#   'delete field cash from struct SeatRecord expression in state_of'
+#   'delete field cash from struct SeatRecord expression in idle_state'
 # Stepper::answer answers every draw, so the phone's no-answer arm never runs.
 #   'delete field weight from struct World expression in Buffers::settle'

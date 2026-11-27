@@ -119,10 +119,7 @@ fn put_phase(key: &mut DealKey, phase: Phase) {
 fn put_seats(key: &mut DealKey, players: &Players) {
     for (_, player) in players.entries() {
         key.extend([player.health, jam_code(player.jam)]);
-        for item in Item::ORDER {
-            let copies = player.slots.entries().filter(|(_, held)| *held == Some(item)).count();
-            key.push(crate::num::len_u32(copies));
-        }
+        key.extend(Item::ORDER.map(|item| player.slots.copies(item)));
     }
 }
 
