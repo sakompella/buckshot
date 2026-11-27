@@ -13,7 +13,8 @@
 //! [`step`] is infallible and trusts its caller: the [`Answer`] token must come
 //! from the state's own [`Request`] (a precondition the types do not enforce,
 //! since tokens can be made and reused). [`step_event`] is for external input:
-//! it validates a raw number into a token with Bend's clamp.
+//! it validates a raw number into a token with Bend's clamp. [`Stepper`]
+//! answers raw numbers too, for a caller that steps many states.
 
 #[cfg(all(feature = "seats-2-4", feature = "seats-2"))]
 compile_error!("the features `seats-2-4` and `seats-2` exclude each other");
@@ -43,6 +44,7 @@ mod parity;
 mod point;
 mod rules;
 mod state;
+mod stepper;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -53,10 +55,11 @@ pub use domain::{
     PHONE_CAP, Range, Ring, RoundRules, Seat, Seats, Secret, Shell, ShellRule, Slot, Slots, Table, prize,
 };
 pub use enum_map::EnumMap;
-pub use machine::{initial, start, step, step_in_place, step_into};
-pub use point::{MenuInputs, draw_request, request};
+pub use machine::{initial, start, step};
+pub use point::request;
 pub use rules::{alive, load_actual, load_next, predecessor, world_load_rule};
 pub use state::{Batch, Deck, Decks, FirstDeathCheck, Grabs, Jam, Phase, Players, SeatRecord, State, World, players_seat};
+pub use stepper::Stepper;
 
 /// A whole move as the agent tools name it (simple/state.bend `Move`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -247,7 +250,7 @@ pub struct Notes {
 }
 
 impl Notes {
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.notes.clear();
         self.truncated = false;
     }

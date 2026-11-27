@@ -111,20 +111,14 @@ pub fn start(config: &Config) -> Stepped {
 #[must_use]
 pub fn step(config: &Config, state: State, answer: Answer) -> Stepped {
     let mut notes = Notes::default();
-    let state = step_into(config, state, answer, &mut notes);
+    let mut state = state;
+    step_in_place(config, &mut state, answer, &mut notes);
     Stepped { state, notes }
 }
 
-/// [`step`] writing the answer's notes into `notes`, in place of what it
-/// held, so a caller that steps often reuses one buffer.
-pub fn step_into(config: &Config, state: State, answer: Answer, notes: &mut Notes) -> State {
-    let mut state = state;
-    step_in_place(config, &mut state, answer, notes);
-    state
-}
-
-/// [`step_into`] on `state` in place, so a caller that steps one state over and over copies none.
-pub fn step_in_place(config: &Config, state: &mut State, answer: Answer, notes: &mut Notes) {
+/// [`step`] on `state` in place, writing the answer's notes into `notes` in
+/// place of what it held, so a caller that steps often reuses one buffer.
+pub(crate) fn step_in_place(config: &Config, state: &mut State, answer: Answer, notes: &mut Notes) {
     notes.clear();
     let phase = state.phase;
     let r = &mut Run { config, state, notes };

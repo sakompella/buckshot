@@ -38,8 +38,10 @@ exclude_re = [
   'replace == with != in put_shells',
   # find compares the whole key, so a constant hash only makes every lookup collide.
   'replace hash -> u64 with [01]',
-  # The overflow flag is set only by truncated notes, which cannot happen (see Notes::truncated).
-  'replace \|= with &= in Buffers::(settle|play)',
+  # The overflow flags are set only by truncated notes, which cannot happen (see Notes::truncated).
+  'replace \|= with &= in Stepper::answer',
+  'replace Stepper::overflowed -> bool with false',
+  'replace (Buffers::overflowed -> bool with false|\|\| with && in Buffers::overflowed)',
   # For my move a tie on the private value gives the same value: public is the best over all moves.
   'replace > with >= in decide',
   # j is never b: b is a move searched before j.
@@ -82,5 +84,5 @@ exclude_re = [
 #   'delete field (round_index|round_health|shown) from struct Records expression in state_of'
 # No logged event changes cash, so the view's cash is already there.
 #   'delete field cash from struct SeatRecord expression in state_of'
-# answer_into answers every draw, so the phone's no-answer arm never runs.
+# Stepper::answer answers every draw, so the phone's no-answer arm never runs.
 #   'delete field weight from struct World expression in Buffers::settle'

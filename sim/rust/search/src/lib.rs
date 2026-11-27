@@ -29,7 +29,6 @@ compile_error!(
 mod belief;
 mod deal;
 mod evaluation;
-mod machine;
 mod memo;
 mod num;
 mod position;

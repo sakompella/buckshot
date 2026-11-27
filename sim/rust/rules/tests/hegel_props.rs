@@ -7,8 +7,8 @@ use std::hint::black_box;
 
 use buckshot_rules::testing::{any_u32, arbitrary_state, between, count, flag, many, num, seat, slots, supported_config, table};
 use buckshot_rules::{
-    AmountRule, Answer, Config, EnumMap, Event, HealthRule, IdleOption, Item, ItemRule, Items, LegalMove, LoadRule, MenuInputs, Phase,
-    Range, Request, RequestKind, RoundRules, RuleError, Seat, ShellRule, Slot, State, Stepped, World, request, start, step, step_event,
+    AmountRule, Answer, Config, EnumMap, Event, HealthRule, IdleOption, Item, ItemRule, Items, LegalMove, LoadRule, Phase, Range, Request,
+    RequestKind, RoundRules, RuleError, Seat, ShellRule, Slot, State, Stepped, World, request, start, step, step_event,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -306,8 +306,9 @@ fn arbitrary_states_do_not_panic(tc: TestCase) {
     wander(&config, state, &answers);
 }
 
-/// States with the same [`MenuInputs`] have the same request, whatever else
-/// differs: the search reuses an Idle menu's answer across them.
+/// Idle states that share the seat, the players and `sawed` have the same
+/// request, whatever else differs: the [`buckshot_rules::Stepper`] reuses an
+/// Idle answer across them.
 #[hegel::test(test_cases = 256)]
 fn menu_inputs_decide_the_request(tc: TestCase) {
     let config = supported_config(&tc);
@@ -326,11 +327,6 @@ fn menu_inputs_decide_the_request(tc: TestCase) {
         phase: state.phase,
         ..other
     };
-    assert_eq!(
-        MenuInputs::of(&twin),
-        MenuInputs::of(&state),
-        "the twin has the state's menu inputs"
-    );
     assert_eq!(
         request(&config, &twin),
         request(&config, &state),
@@ -438,5 +434,177 @@ fn wild_valid_configs_do_not_panic(tc: TestCase) {
             let Some((_, answer)) = answer_for(&request, *n) else { break };
             state = step(&config, state, answer).state;
         }
+    }
+}
+
+/// The [`Stepper`]'s Idle menu reuse, as a Hegel property: one stepper,
+/// answering worlds that share the seat, the players and `sawed` in a row,
+/// steps each as the plain request and [`step`] would.
+mod reuse {
+    use buckshot_rules::testing::{
+        any_u32, between, count, flag, grabs, item, maybe, num, pick, ring, seat, slots, supported_config, world,
+    };
+    use buckshot_rules::{
+        Answer, Config, IdleOption, Item, Jam, Note, Phase, Request, SeatRecord, Slot, Slots, State, Stepper, Table, World, request, step,
+    };
+    use hegel::TestCase;
+
+    /// A seat with every slot filled: Adrenaline, a Jammer and a Beer ahead of
+    /// the rest, so a table of them keeps a thief stocked for steals and jams.
+    fn rich_slots(tc: &TestCase) -> Slots {
+        let fixed = [Item::Adrenaline, Item::Jammer, Item::Beer];
+        let rest = std::iter::repeat_with(|| item(tc));
+        Slot::ORDER
+            .iter()
+            .zip(fixed.into_iter().chain(rest))
+            .fold(Slots::EMPTY, |slots, (slot, held)| slots.put(*slot, Some(held)))
+    }
+
+    /// Alive, unjammed, with full slots: a `rich` seat always holds the
+    /// Adrenaline, the Jammer and the Beer of `rich_slots`.
+    fn seat_record(tc: &TestCase, rich: bool) -> SeatRecord {
+        SeatRecord {
+            health: if rich { between(tc, 1, 8) } else { num(tc) },
+            jam: if rich {
+                Jam::Free
+            } else {
+                pick(tc, &[Jam::Free, Jam::Jammed, Jam::JammedSkipped])
+            },
+            cash: num(tc),
+            slots: if rich { rich_slots(tc) } else { slots(tc) },
+        }
+    }
+
+    /// An Idle world at the table: `rich` seats guarantee a menu of steals and
+    /// jams, loose ones mostly idle on their shots; a loose seat may be away
+    /// from the table, where the request is `Stuck`.
+    fn idle(tc: &TestCase, of: Table, rich: bool) -> State {
+        let seat = if rich { pick(tc, of.seats().as_slice()) } else { seat(tc) };
+        State {
+            world: world(tc),
+            players: ring(tc, of, |tc| seat_record(tc, rich)),
+            grabs: grabs(tc, of),
+            phase: Phase::Idle { seat },
+        }
+    }
+
+    /// A second world that shares the state's menu inputs (the Idle request
+    /// reads the seat, the players and `sawed`) over a fresh world and grabs.
+    fn twin(tc: &TestCase, of: Table, base: &State) -> State {
+        let other = idle(tc, of, false);
+        State {
+            world: World {
+                sawed: base.world.sawed,
+                ..other.world
+            },
+            players: base.players,
+            phase: base.phase,
+            grabs: other.grabs,
+        }
+    }
+
+    /// A state away from Idle: draws, ended and stuck games, whose answers no
+    /// cache may keep.
+    fn elsewhere(tc: &TestCase, of: Table) -> State {
+        let phase = match count(tc, 0, 5) {
+            0 => Phase::NeedFirst,
+            1 => Phase::NeedHealth,
+            2 => Phase::NeedAmount,
+            3 => Phase::Ended,
+            4 => Phase::Stalled,
+            _ => Phase::Blocked { holder: maybe(tc, seat) },
+        };
+        State {
+            phase,
+            ..idle(tc, of, false)
+        }
+    }
+
+    /// The answer number the search shares over every world of one belief:
+    /// mostly within a menu, sometimes past its end.
+    fn move_index(tc: &TestCase) -> u32 {
+        match count(tc, 0, 3) {
+            0..2 => between(tc, 0, 11),
+            _ => any_u32(tc),
+        }
+    }
+
+    /// The moves that make a menu non-trivial: a jam, a steal or a steal-jam.
+    fn steals_or_jams(request: &Request) -> bool {
+        let Request::Choose(menu) = request else {
+            return false;
+        };
+        menu.moves().any(|legal| {
+            matches!(
+                legal.option(),
+                IdleOption::JamWith { .. } | IdleOption::StealWith { .. } | IdleOption::StealJamWith { .. }
+            )
+        })
+    }
+
+    /// The worlds one move is played in, in order: a menu-rich world and the
+    /// twin that shares its menu inputs, then loose worlds, each maybe
+    /// followed by its twin, with away-from-Idle worlds between them.
+    fn sequence(tc: &TestCase, of: Table) -> Vec<State> {
+        let mut sequence = Vec::new();
+        let rich = idle(tc, of, true);
+        // A rich world always answers to a menu of steals and jams, and its
+        // twin exercises the reuse on menu inputs `last` still holds.
+        let sibling = twin(tc, of, &rich);
+        sequence.push(rich);
+        sequence.push(sibling);
+        for _ in 0..count(tc, 2, 8) {
+            if flag(tc) {
+                sequence.push(elsewhere(tc, of));
+            }
+            let state = idle(tc, of, false);
+            if let Some(shared_world) = flag(tc).then(|| twin(tc, of, &state)) {
+                sequence.push(state);
+                sequence.push(shared_world);
+            } else {
+                sequence.push(state);
+            }
+        }
+        sequence
+    }
+
+    /// `answer(state, n)` from the request alone: whether it took an answer,
+    /// the state after it and its notes.
+    fn plain(config: &Config, state: State, request: &Request, n: u32) -> (bool, State, Vec<Note>) {
+        let answer = match request {
+            Request::Draw { range, .. } => Some(Answer::Draw(range.value(n))),
+            Request::Choose(menu) => menu.clamped(n).map(Answer::Choice),
+            Request::Finished | Request::Stuck => None,
+        };
+        answer.map_or_else(
+            || (false, state, Vec::new()),
+            |answer| {
+                let stepped = step(config, state, answer);
+                (true, stepped.state, stepped.notes.as_slice().to_vec())
+            },
+        )
+    }
+
+    #[hegel::test(test_cases = 256)]
+    fn reused_answers_match_the_per_world_answer(tc: TestCase) {
+        let config = supported_config(&tc);
+        let sequence = sequence(&tc, config.table());
+        let index = move_index(&tc);
+        let mut menus = 0u32;
+        let mut stepper = Stepper::default();
+        for state in &sequence {
+            let request = request(&config, state);
+            let mut reused = *state;
+            let took = stepper.answer(&config, &mut reused, index);
+            assert_eq!(
+                (took, reused, stepper.notes().to_vec()),
+                plain(&config, *state, &request, index),
+                "the reused answer differs from the plain one at {state:?}"
+            );
+            if steals_or_jams(&request) {
+                menus = menus.saturating_add(1);
+            }
+        }
+        assert!(menus > 0, "no generated world had a menu with a steal or a jam");
     }
 }

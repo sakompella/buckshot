@@ -4,8 +4,8 @@
 //! these pin the helpers that consumers such as `buckshot-search` call.
 
 use buckshot_rules::{
-    AmountRule, Answer, Config, Deck, EnumMap, Event, Gun, HealthRule, Item, ItemRule, Items, Load, LoadRule, Move, Notes, Phase, Range,
-    Request, Ring, RoundRules, RuleError, Seat, Seats, Shell, ShellRule, State, Table, request, start, step, step_event, step_into,
+    AmountRule, Answer, Config, Deck, EnumMap, Event, Gun, HealthRule, Item, ItemRule, Items, Load, LoadRule, Move, Phase, Range, Request,
+    Ring, RoundRules, RuleError, Seat, Seats, Shell, ShellRule, State, Stepper, Table, request, start, step, step_event,
 };
 
 /// Every table this build holds.
@@ -36,7 +36,7 @@ fn config(table: Table) -> Result<Config, RuleError> {
 }
 
 /// Plays a few games with fixed answers, checks every menu's helpers against
-/// its own move list, and steps a reused notes buffer alongside.
+/// its own move list, and steps a reused [`Stepper`] alongside.
 #[test]
 fn menu_helpers_agree_with_the_move_list() {
     let mut menus = 0_u32;
@@ -44,12 +44,19 @@ fn menu_helpers_agree_with_the_move_list() {
         let config = config(table).expect("a valid config");
         let mut state = start(&config).state;
         let mut n = seed;
-        let mut buffer = Notes::default();
+        let mut reused = Stepper::default();
         for _ in 0..600_u32 {
             // A fixed walk, not a Hegel one, so `menus > 20` below holds on every run.
             n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let pick = n >> 16_u32;
-            let answer = match request(&config, &state) {
+            let asked = request(&config, &state);
+            let draw = if let Request::Draw { label, range } = asked {
+                Some((label, range))
+            } else {
+                None
+            };
+            assert_eq!(Stepper::draw(&config, &state), draw, "Stepper::draw is the request's draw");
+            let answer = match asked {
                 Request::Choose(menu) => {
                     menus = menus.wrapping_add(1);
                     let moves: Vec<Move> = menu.moves().map(buckshot_rules::LegalMove::to_move).collect();
@@ -76,14 +83,16 @@ fn menu_helpers_agree_with_the_move_list() {
                 Request::Finished | Request::Stuck => break,
             };
             let stepped = step(&config, state, answer);
-            let into = step_into(&config, state, answer, &mut buffer);
+            let mut answered = state;
+            assert!(reused.answer(&config, &mut answered, pick), "the stepper answers {pick}");
             assert_eq!(
-                (into, &buffer),
-                (stepped.state, &stepped.notes),
-                "step_into replaces the buffer's notes"
+                (answered, reused.notes()),
+                (stepped.state, stepped.notes.as_slice()),
+                "the stepper clamps as the request does and replaces its notes"
             );
             state = stepped.state;
         }
+        assert!(!reused.overflowed(), "no notes outgrew their buffer");
     }
     assert!(menus > 20, "the games reached menus ({menus})");
 }
