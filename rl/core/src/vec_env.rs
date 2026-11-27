@@ -253,18 +253,24 @@ impl Env {
     }
 
     /// A fresh match, played to its first decision.
+    ///
+    /// In controlled mode, random opponents can finish a one-round match
+    /// before the controlled seat ever gets a turn; restart cleanly instead of
+    /// treating that as stuck.
     fn begin(&mut self, shared: &Shared, env: usize) -> Result<(), EnvError> {
-        let started = start(&shared.config);
-        self.state = started.state;
-        self.observer.reset();
-        self.observer.observe(started.notes.as_slice());
-        self.held = [0.0; MAX_SEATS];
-        self.acted = [false; MAX_SEATS];
-        if self.advance(shared, env)? {
-            // A match ends only after decisions.
-            return Err(EnvError::Stuck(env));
+        let attempts = if shared.controlled.is_some() { 256 } else { 1 };
+        for _ in 0..attempts {
+            let started = start(&shared.config);
+            self.state = started.state;
+            self.observer.reset();
+            self.observer.observe(started.notes.as_slice());
+            self.held = [0.0; MAX_SEATS];
+            self.acted = [false; MAX_SEATS];
+            if !self.advance(shared, env)? {
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(EnvError::Stuck(env))
     }
 
     /// Answers `n` and reads its notes: the observer's log and the rewards.
@@ -787,5 +793,24 @@ mod tests {
         assert!(matches!(VecEnv::new(0, EnvConfig::default()), Err(EnvError::Config(_))));
         assert!("nope".parse::<RewardMode>().is_err());
         assert_eq!("pot_share".parse::<RewardMode>(), Ok(RewardMode::PotShare));
+    }
+
+    #[test]
+    fn controlled_single_round_never_stalls_before_first_turn() {
+        for (seats, controlled) in [(4, 3), (2, 0)] {
+            let finished = roll(
+                EnvConfig {
+                    seats,
+                    rounds: 1,
+                    reward_mode: RewardMode::MatchWin,
+                    controlled_seat: Some(controlled),
+                    seed: 17,
+                    num_threads: 1,
+                },
+                16,
+                500,
+            );
+            assert!(finished > 0, "{seats} seats controlled {controlled}: no match finished");
+        }
     }
 }
