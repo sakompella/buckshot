@@ -6,6 +6,11 @@
 //! board ([`idle_state`]), the shell orders the log allows ([`Shells`]) and
 //! the loads drawn from the deck ([`dealt_loads`]).
 //!
+//! An [`Observer`] keeps the same reading up to date one answer at a time,
+//! for every seat at once and without allocating: it folds each answer's
+//! notes into the shells each seat knows and the counters the log replays,
+//! and builds one seat's [`View`] at any point.
+//!
 //! A board and a log hold no hidden state: neither type has a field for the
 //! gun's order or the deck, and a log holds one seat's secrets only. So all
 //! the inference here runs on what that seat could see.
@@ -16,8 +21,10 @@
 use crate::domain::{Config, Direction, GameEvent, Gun, Item, Load, LoadRule, Note, Ring, Seat, Secret, Shell, Slots, Table};
 use crate::items::invert;
 use crate::machine::initial;
+use crate::point::request;
 use crate::rules::{load_actual, load_next, predecessor, world_load_rule};
 use crate::state::{Deck, FirstDeathCheck, Jam, Phase, Players, SeatRecord, State, World};
+use crate::{Menu, Request};
 
 /// One log entry as one seat heard it (domain.bend `Heard`). It has no seat
 /// field, so another seat's secret has nowhere to go.
@@ -397,7 +404,8 @@ pub struct Shells {
 }
 
 impl Shells {
-    const NONE: Self = Self {
+    /// What an empty log tells: no gun yet.
+    pub const EMPTY: Self = Self {
         load: None,
         gone: 0,
         inverted: 0,
@@ -409,24 +417,43 @@ impl Shells {
     /// What the log's public events tell.
     #[must_use]
     pub fn public(log: &[Heard]) -> Self {
-        witnessed(log).fold(Self::NONE, Self::witness)
+        witnessed(log).fold(Self::EMPTY, Self::observe_event)
     }
 
     /// What the log tells its own seat: the public events and its secrets.
     #[must_use]
     pub fn private(log: &[Heard]) -> Self {
-        log.iter().fold(Self::NONE, |shells, heard| match *heard {
-            Heard::Witnessed(event) => shells.witness(event),
-            Heard::Learned(secret) => shells.learn(secret),
+        log.iter().fold(Self::EMPTY, |shells, heard| shells.observe_heard(*heard))
+    }
+
+    /// What one more log entry tells.
+    #[must_use]
+    pub fn observe_heard(self, heard: Heard) -> Self {
+        match heard {
+            Heard::Witnessed(event) => self.observe_event(event),
+            Heard::Learned(secret) => self.learn(secret),
+        }
+    }
+
+    /// What an answer's notes tell `me`: their public events and, for
+    /// `Some(seat)`, that seat's secrets ([`hear`]); `None` reads the public
+    /// events only.
+    #[must_use]
+    pub fn observe_notes(self, notes: &[Note], me: Option<Seat>) -> Self {
+        notes.iter().fold(self, |shells, note| match *note {
+            Note::Shown(event) => shells.observe_event(event),
+            Note::Told { seat, secret } if Some(seat) == me => shells.learn(secret),
+            Note::Told { .. } => shells,
         })
     }
 
-    /// player/belief.bend `orders.event`.
-    fn witness(self, event: GameEvent) -> Self {
+    /// What one more public event tells (player/belief.bend `orders.event`).
+    #[must_use]
+    pub fn observe_event(self, event: GameEvent) -> Self {
         match event {
             GameEvent::Loaded { load } => Self {
                 load: Some(load),
-                ..Self::NONE
+                ..Self::EMPTY
             },
             GameEvent::Fired { shell, .. } | GameEvent::Ejected { shell, .. } => {
                 let shells = self.fix(0, shell);
@@ -460,6 +487,116 @@ impl Shells {
             | GameEvent::RoundWon { .. }
             | GameEvent::MatchConcluded => self,
         }
+    }
+
+    /// The last load shown, `None` before the first.
+    #[must_use]
+    pub const fn load(&self) -> Option<Load> {
+        self.load
+    }
+
+    /// The shells of the load that have left the gun, fired or ejected.
+    #[must_use]
+    pub const fn gone(&self) -> u32 {
+        self.gone
+    }
+
+    /// The shells still in the gun: the load's shells less the gone ones, 0
+    /// before the first load.
+    #[must_use]
+    pub fn remaining(&self) -> u32 {
+        self.load
+            .map_or(0, |load| load.live.saturating_add(load.blank).saturating_sub(self.gone))
+    }
+
+    /// False once two facts disagree, or one names a shell the gun does not
+    /// hold; then no order is possible.
+    #[must_use]
+    pub const fn is_possible(&self) -> bool {
+        self.possible
+    }
+
+    /// The gun's `offset`-th shell (0 is the chamber) as it would fire now,
+    /// if the log fixes it: the dealt shell, flipped if an inverter flipped it.
+    #[must_use]
+    pub fn known_at(&self, offset: u32) -> Option<Shell> {
+        let at = bit(self.at(offset)?);
+        if self.known & at == 0 {
+            return None;
+        }
+        let dealt = if self.live & at == 0 { Shell::Blank } else { Shell::Live };
+        Some(if self.inverted & at == 0 { dealt } else { invert(dealt) })
+    }
+
+    /// Whether an inverter flipped the gun's `offset`-th shell (0 is the chamber).
+    #[must_use]
+    pub fn inverted_at(&self, offset: u32) -> bool {
+        self.at(offset).is_some_and(|position| self.inverted & bit(position) != 0)
+    }
+
+    /// The gone shells by how they were dealt: `(live, blank)`, counting each
+    /// fired or ejected shell as the load dealt it, before any inverter. So
+    /// `load.live - live` dealt-live shells are still in the gun. Every gone
+    /// shell is known while the log [`is_possible`](Self::is_possible).
+    #[must_use]
+    pub fn exited_counts(&self) -> (u32, u32) {
+        let gone = bit(self.gone).wrapping_sub(1) & self.known;
+        let live = (gone & self.live).count_ones();
+        (live, gone.count_ones().saturating_sub(live))
+    }
+
+    /// How many of the orders [`Shells::orders`] lists hold a live shell at
+    /// each offset, computed without listing them. `None` when the log is
+    /// impossible, before the first load, or when a count outgrows `u32`.
+    #[must_use]
+    pub fn marginals(self) -> Option<ShellMarginals> {
+        let load = self.load.filter(|_| self.possible)?;
+        let len = load.live.checked_add(load.blank).filter(|len| *len <= Gun::CAPACITY)?;
+        let fixed = self.known.count_ones();
+        let fixed_live = (self.known & self.live).count_ones();
+        let unknown = len.checked_sub(fixed)?;
+        // An order deals the unknown positions the live shells the fixed ones
+        // leave over; any choice of them is one order.
+        let need_live = load.live.checked_sub(fixed_live);
+        let need_blank = load.blank.checked_sub(fixed.checked_sub(fixed_live)?);
+        let (total, unknown_live) = if let (Some(need_live), Some(_)) = (need_live, need_blank) {
+            // One unknown position is live in the orders that deal the rest of
+            // the unknown positions one live shell fewer.
+            let with_live = if let (Some(others), Some(rest)) = (unknown.checked_sub(1), need_live.checked_sub(1)) {
+                choose(others, rest)?
+            } else {
+                0
+            };
+            (choose(unknown, need_live)?, with_live)
+        } else {
+            (0, 0)
+        };
+        let remaining = self.remaining();
+        let mut live_at = [0; ShellMarginals::OFFSETS];
+        let mut live_remaining_sum = 0u64;
+        for offset in 0..remaining {
+            let at = bit(self.gone.checked_add(offset)?);
+            let dealt_live = match (self.known & at != 0, self.live & at != 0) {
+                (true, true) => total,
+                (true, false) => 0,
+                (false, _) => unknown_live,
+            };
+            let live = if self.inverted & at == 0 {
+                dealt_live
+            } else {
+                total.checked_sub(dealt_live)?
+            };
+            live_remaining_sum = live_remaining_sum.checked_add(live)?;
+            if let Some(cell) = live_at.get_mut(usize::try_from(offset).ok()?) {
+                *cell = u32::try_from(live).ok()?;
+            }
+        }
+        Some(ShellMarginals {
+            total_orders: u32::try_from(total).ok()?,
+            remaining,
+            live_at,
+            live_remaining_sum: u32::try_from(live_remaining_sum).ok()?,
+        })
     }
 
     /// player/belief.bend `orders.secret`: a phone's position counts from 1.
@@ -527,6 +664,241 @@ impl Shells {
     }
 }
 
+/// How many of the orders a log allows hold a live shell where: the counts
+/// [`Shells::orders`] would give, from binomials instead of the list. Divide
+/// by `total_orders` for the chance of each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellMarginals {
+    /// The orders the log allows, each order of the load once (the length of [`Shells::orders`]).
+    pub total_orders: u32,
+    /// The shells left in the gun.
+    pub remaining: u32,
+    /// For each of the first [`ShellMarginals::OFFSETS`] shells left (0 is the
+    /// chamber), the orders in which it fires live now, inverters included; 0
+    /// past `remaining`.
+    pub live_at: [u32; ShellMarginals::OFFSETS],
+    /// The live shells left, summed over the orders: the sum of `live_at`
+    /// over every shell left, also past the first [`ShellMarginals::OFFSETS`].
+    pub live_remaining_sum: u32,
+}
+
+impl ShellMarginals {
+    /// The offsets `live_at` counts: every shell of a load from the deck.
+    pub const OFFSETS: usize = 8;
+}
+
+/// The binomial coefficient `n` choose `k`, or `None` past `u64`.
+fn choose(n: u32, k: u32) -> Option<u64> {
+    let Some(other) = n.checked_sub(k) else {
+        return Some(0);
+    };
+    (0..k.min(other)).try_fold(1u64, |product, i| {
+        // Each partial product is itself a binomial, so the division is exact.
+        product
+            .checked_mul(u64::from(n.checked_sub(i)?))?
+            .checked_div(u64::from(i.checked_add(1)?))
+    })
+}
+
+/// One answer's notes as every seat hears them, folded into what each seat
+/// knows: the shells in public and to each seat with its secrets
+/// ([`Shells`]), and the counters the log replays (each seat's health and
+/// jammer state as the log last set them, and the load index). Feeding it
+/// every answer's notes from [`crate::start`] on keeps it equal to the batch
+/// reading of each seat's whole log ([`Shells::public`], [`Shells::private`],
+/// [`idle_state`]). It is `Copy` and never allocates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Observer {
+    table: Table,
+    public: Shells,
+    private: Ring<Shells>,
+    /// `None` until an event of the log sets it.
+    health: Ring<Option<u32>>,
+    jam: Ring<Option<Jam>>,
+    load_index: u32,
+    first_sequence: bool,
+}
+
+impl Observer {
+    /// What an empty log tells at `table`.
+    #[must_use]
+    pub const fn new(table: Table) -> Self {
+        Self {
+            table,
+            public: Shells::EMPTY,
+            private: Ring::fill(table, Shells::EMPTY),
+            health: Ring::fill(table, None),
+            jam: Ring::fill(table, None),
+            load_index: 0,
+            first_sequence: false,
+        }
+    }
+
+    /// Forgets the log, for a new match at the same table.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.table);
+    }
+
+    #[must_use]
+    pub const fn table(&self) -> Table {
+        self.table
+    }
+
+    /// Reads one answer's notes, oldest first.
+    pub fn observe(&mut self, notes: &[Note]) {
+        for note in notes {
+            match *note {
+                Note::Shown(event) => self.witness(event),
+                Note::Told { seat, secret } => {
+                    if let Some(shells) = self.private.get(seat) {
+                        self.private = self.private.set(seat, shells.learn(secret));
+                    }
+                }
+            }
+        }
+    }
+
+    /// One public event: every seat's shells, and the counters
+    /// player/belief.bend `players.event` and `world.event` replay.
+    fn witness(&mut self, event: GameEvent) {
+        self.public = self.public.observe_event(event);
+        self.private = self
+            .private
+            .entries()
+            .fold(self.private, |ring, (seat, shells)| ring.set(seat, shells.observe_event(event)));
+        match event {
+            GameEvent::RoundBegan { health, .. } => {
+                self.health = Ring::fill(self.table, Some(health));
+                self.jam = Ring::fill(self.table, Some(Jam::Free));
+                self.load_index = 0;
+                self.first_sequence = true;
+            }
+            GameEvent::Loaded { .. } => {
+                self.load_index = load_next(self.first_sequence, self.load_index);
+                self.first_sequence = false;
+            }
+            GameEvent::Fired { target: seat, health, .. } | GameEvent::Healed { seat, health } => {
+                self.health = self.health.set(seat, Some(health));
+            }
+            GameEvent::JamApplied { target, .. } => self.jam = self.jam.set(target, Some(Jam::Jammed)),
+            GameEvent::TurnSkipped { seat } => self.jam = self.jam.set(seat, Some(Jam::JammedSkipped)),
+            GameEvent::JamLifted { seat } => self.jam = self.jam.set(seat, Some(Jam::Free)),
+            GameEvent::GrabbingBegan { .. }
+            | GameEvent::Granted { .. }
+            | GameEvent::Placed { .. }
+            | GameEvent::GrabbingEnded { .. }
+            | GameEvent::DistributionDone
+            | GameEvent::TurnGiven { .. }
+            | GameEvent::PickedUp { .. }
+            | GameEvent::Died { .. }
+            | GameEvent::Used { .. }
+            | GameEvent::Ejected { .. }
+            | GameEvent::Inverted { .. }
+            | GameEvent::DirectionFlipped { .. }
+            | GameEvent::RoundWon { .. }
+            | GameEvent::MatchConcluded => {}
+        }
+    }
+
+    /// The shells as the public events tell them.
+    #[must_use]
+    pub const fn public_shells(&self) -> Shells {
+        self.public
+    }
+
+    /// The shells as `seat` knows them, its secrets included. A seat not at
+    /// the table is told no secret, so it knows the public shells.
+    #[must_use]
+    pub fn private_shells(&self, seat: Seat) -> Shells {
+        self.private.get(seat).unwrap_or(self.public)
+    }
+
+    /// `seat`'s health as the log last set it, `None` before any event set it.
+    #[must_use]
+    pub fn known_health(&self, seat: Seat) -> Option<u32> {
+        self.health.get(seat).flatten()
+    }
+
+    /// `seat`'s jammer state as the log last set it, `None` before any event set it.
+    #[must_use]
+    pub fn known_jam(&self, seat: Seat) -> Option<Jam> {
+        self.jam.get(seat).flatten()
+    }
+
+    /// The round's load index, as player/belief.bend `world.event` replays it.
+    #[must_use]
+    pub const fn load_index(&self) -> u32 {
+        self.load_index
+    }
+
+    /// What `me` sees at `state`: the board, what this log tells it, and its
+    /// menu when it is `me`'s turn to choose. `state` must be the state the
+    /// observed notes led to; only its board and `me`'s menu are read, so the
+    /// gun's order, the decks and other seats' secrets never reach the view.
+    #[must_use]
+    pub fn view(&self, config: &Config, state: &State, me: Seat) -> View {
+        let board = board(config, state);
+        let menu = if let Phase::Idle { seat } = state.phase
+            && seat == me
+            && let Request::Choose(menu) = request(config, state)
+        {
+            Some(menu)
+        } else {
+            None
+        };
+        // player/belief.bend `seat.of` then `players.event`: the log's value,
+        // else what the board shows (a jammed counter shows no health).
+        let known_health = Ring::from_fn(board.views.table(), |seat| {
+            let shown = board.views.get(seat).and_then(|view| match view.counter {
+                Counter::Unjammed { health } => Some(health),
+                Counter::Jammed => None,
+            });
+            self.known_health(seat).or(shown)
+        });
+        let known_jam = Ring::from_fn(board.views.table(), |seat| {
+            let shown = match board.views.get(seat).map(|view| view.counter) {
+                Some(Counter::Jammed) => Jam::Jammed,
+                Some(Counter::Unjammed { .. }) | None => Jam::Free,
+            };
+            self.known_jam(seat).unwrap_or(shown)
+        });
+        View {
+            me,
+            board,
+            public_shells: self.public,
+            private_shells: self.private_shells(me),
+            known_health,
+            known_jam,
+            load_index: self.load_index,
+            menu,
+        }
+    }
+}
+
+/// What one seat may know at one point, from its board and its log: no
+/// field holds the gun's order, the decks or another seat's secrets. It
+/// holds its menu inline, so building one never allocates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub me: Seat,
+    pub board: Board,
+    /// The shells as the public events tell them.
+    pub public_shells: Shells,
+    /// The shells as `me` knows them, its secrets included.
+    pub private_shells: Shells,
+    /// Each seat's health, as [`idle_state`] reads it: the log's last value,
+    /// else the board's; `None` only for a jammed seat no event has told.
+    pub known_health: Ring<Option<u32>>,
+    /// Each seat's jammer state, as [`idle_state`] reads it: the log's last
+    /// value, else what the board's counter shows.
+    pub known_jam: Ring<Jam>,
+    /// The round's load index, as [`idle_state`] replays it.
+    pub load_index: u32,
+    /// `me`'s legal moves, when the point asks `me` to choose; `None` at a
+    /// draw, at another seat's turn and at a finished or stuck point.
+    pub menu: Option<Menu>,
+}
+
 fn prepend(shell: Shell, orders: Vec<Gun>) -> Vec<Gun> {
     orders.into_iter().map(|order| order.push_front(shell)).collect()
 }
@@ -554,8 +926,10 @@ fn dealt_orders(load: Load) -> Vec<Gun> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Heard, Shells, hear};
-    use crate::domain::{Damage, GameEvent, Gun, Load, Note, Seat, Secret, Shell};
+    use super::{Heard, Observer, ShellMarginals, Shells, hear, idle_state};
+    use crate::domain::{Config, Damage, GameEvent, Gun, Load, Note, RoundRules, Seat, Secret, Shell, Table};
+    use crate::state::Phase;
+    use crate::{Request, Stepper, request, start};
 
     fn fired(shell: Shell) -> Heard {
         Heard::Witnessed(GameEvent::Fired {
@@ -636,5 +1010,121 @@ mod tests {
         assert_eq!(Shells::private(&[LOADED, past]).orders(), []);
         assert_eq!(Shells::public(&[LOADED, past]).orders().len(), 2, "a secret is not public");
         assert_eq!(Shells::public(&[fired(Shell::Live)]).orders(), [], "no gun before a load");
+    }
+
+    fn marginals(total_orders: u32, live_at: &[u32]) -> ShellMarginals {
+        let mut cells = [0; ShellMarginals::OFFSETS];
+        cells.iter_mut().zip(live_at).for_each(|(cell, live)| *cell = *live);
+        ShellMarginals {
+            total_orders,
+            remaining: u32::try_from(live_at.len()).expect("a short gun"),
+            live_at: cells,
+            live_remaining_sum: live_at.iter().sum(),
+        }
+    }
+
+    /// The counts of `a_clue_follows_its_shell`'s orders: the public log
+    /// allows blank-blank and live-live, the private one live-live only.
+    #[test]
+    fn marginals_count_the_orders() {
+        let load = Heard::Witnessed(GameEvent::Loaded {
+            load: Load { live: 2, blank: 1 },
+        });
+        let clue = Heard::Learned(Secret::Clue {
+            position: 2,
+            shell: Shell::Blank,
+        });
+        let log = [load, clue, fired(Shell::Live), INVERTED];
+        assert_eq!(Shells::public(&log).marginals(), Some(marginals(2, &[1, 1])));
+        let private = Shells::private(&log);
+        assert_eq!(private.marginals(), Some(marginals(1, &[1, 1])));
+        assert_eq!((private.gone(), private.remaining(), private.exited_counts()), (1, 2, (1, 0)));
+        assert_eq!(
+            (private.known_at(0), private.known_at(1)),
+            (Some(Shell::Live), None),
+            "the clue's blank fires live once inverted"
+        );
+        assert!(private.inverted_at(0) && !private.inverted_at(1), "only the chamber was inverted");
+    }
+
+    #[test]
+    fn marginals_of_a_log_that_allows_no_order() {
+        let two_live = [LOADED, fired(Shell::Live), fired(Shell::Live)];
+        assert_eq!(
+            Shells::public(&two_live).marginals(),
+            Some(marginals(0, &[])),
+            "a second live shell of one"
+        );
+        let glimpse = Heard::Learned(Secret::Glimpse { shell: Shell::Blank });
+        assert_eq!(
+            Shells::private(&[LOADED, glimpse, fired(Shell::Live)]).marginals(),
+            None,
+            "contradiction"
+        );
+        assert_eq!(Shells::EMPTY.marginals(), None, "no gun before a load");
+    }
+
+    fn rounds(table: Table) -> Config {
+        Config::new(table, &[RoundRules::default_round(); 3]).expect("the default plan")
+    }
+
+    /// An observer fed every answer's notes reads each seat's whole log as
+    /// the batch functions do, at every Idle point of whole games.
+    #[test]
+    fn an_observer_follows_whole_games() {
+        let tables = [
+            Table::TwoSeats,
+            #[cfg(feature = "seats-2-4")]
+            Table::ThreeSeats,
+            #[cfg(feature = "seats-2-4")]
+            Table::FourSeats,
+        ];
+        for (table, seed) in tables.into_iter().flat_map(|table| (1u64..=3).map(move |seed| (table, seed))) {
+            let config = rounds(table);
+            let started = start(&config);
+            let mut state = started.state;
+            let mut log = started.notes.as_slice().to_vec();
+            let mut observer = Observer::new(table);
+            observer.observe(&log);
+            let mut stepper = Stepper::default();
+            let mut n = seed;
+            let mut idles = 0u32;
+            while !matches!(state.phase, Phase::Ended) {
+                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let pick = u32::try_from(n >> 40_u32).expect("24 bits");
+                if let Phase::Idle { seat: actor } = state.phase {
+                    idles = idles.saturating_add(1);
+                    for seat in table.seats().iter() {
+                        let heard: Vec<Heard> = hear(&log, seat).collect();
+                        assert_eq!(observer.public_shells(), Shells::public(&heard), "public shells");
+                        assert_eq!(observer.private_shells(seat), Shells::private(&heard), "private shells");
+                        let view = observer.view(&config, &state, seat);
+                        let idle = idle_state(&config, &view.board, &heard).expect("an Idle board");
+                        assert_eq!(view.load_index, idle.world.load_index, "load index");
+                        for (at, record) in idle.players.entries() {
+                            assert_eq!(view.known_health.get(at), Some(Some(record.health)), "{at:?}'s health");
+                            assert_eq!(view.known_jam.get(at), Some(record.jam), "{at:?}'s jammer");
+                        }
+                        let menu = match request(&config, &state) {
+                            Request::Choose(menu) if seat == actor => Some(menu),
+                            Request::Choose(_) | Request::Draw { .. } | Request::Finished | Request::Stuck => None,
+                        };
+                        assert_eq!(view.menu, menu, "the menu is the actor's only");
+                    }
+                }
+                let size = match request(&config, &state) {
+                    Request::Draw { range, .. } => range.extra.saturating_add(2),
+                    Request::Choose(menu) => u32::try_from(menu.len()).expect("a short menu"),
+                    Request::Finished | Request::Stuck => 0,
+                };
+                assert!(
+                    stepper.answer(&config, &mut state, pick.checked_rem(size).unwrap_or(0)),
+                    "the game stopped before its end"
+                );
+                observer.observe(stepper.notes());
+                log.extend_from_slice(stepper.notes());
+            }
+            assert!(idles > 10, "a whole game has many turns");
+        }
     }
 }

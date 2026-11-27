@@ -12,6 +12,9 @@ Production regret scoring runs the Rust search.
   every table and `seats-2` only the two-seat one. Its `view` module projects
   what one seat sees (the board and its log) and what the player's belief reads
   from them: the state behind an Idle board, the shell orders and the dealt loads.
+  Its `Observer` keeps that reading up to date answer by answer for every seat,
+  without allocating, and builds one seat's `View` (the RL environment in
+  `rl/` observes through it).
 - `search/` (`buckshot-search`): the player from `sim/bend-mp/player/`,
   as a library and the `buckshot-search` CLI. It has two evaluators:
   - `compat` (the `f32` build only) is Bend's search, bit for bit.

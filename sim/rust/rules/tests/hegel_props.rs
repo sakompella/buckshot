@@ -608,3 +608,273 @@ mod reuse {
         assert!(menus > 0, "no generated world had a menu with a steal or a jam");
     }
 }
+
+/// The [`view`](buckshot_rules::view) module's incremental reading against
+/// its batch reading, and the views it builds against the hidden state.
+mod view {
+    use buckshot_rules::testing::{between, count, flag, num, pick, seat, shell, supported_config, world};
+    use buckshot_rules::view::{Heard, Observer, Shells, hear, idle_state};
+    use buckshot_rules::{Config, GameEvent, Load, Note, Phase, Request, Seat, Secret, Shell, State, Stepper, World, request, start};
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    fn flip(shell: Shell) -> Shell {
+        match shell {
+            Shell::Live => Shell::Blank,
+            Shell::Blank => Shell::Live,
+        }
+    }
+
+    /// A log of one or two loads, each dealt in a hidden order: shots,
+    /// ejects, inverters, glimpses and phone clues that mostly tell that
+    /// order's shells and now and then any shell.
+    fn shell_log(tc: &TestCase) -> Vec<Heard> {
+        let mut log = Vec::new();
+        for _ in 0..count(tc, 1, 2) {
+            let load = Load {
+                live: between(tc, 0, 5),
+                blank: between(tc, 0, 5),
+            };
+            log.push(Heard::Witnessed(GameEvent::Loaded { load }));
+            let mut dealt: Vec<Shell> = (0..load.live)
+                .map(|_| Shell::Live)
+                .chain((0..load.blank).map(|_| Shell::Blank))
+                .collect();
+            for at in (1..dealt.len()).rev() {
+                dealt.swap(at, count(tc, 0, at));
+            }
+            for _ in 0..count(tc, 0, 12) {
+                let lie = tc.draw_silent(gs::weighted_booleans(0.1));
+                let told = |truth: Option<&Shell>| match truth {
+                    Some(shell) if !lie => *shell,
+                    Some(_) | None => shell(tc),
+                };
+                let heard = match count(tc, 0, 4) {
+                    0 | 1 => {
+                        let shell = told(dealt.first());
+                        if !dealt.is_empty() {
+                            dealt.remove(0);
+                        }
+                        let event = if flag(tc) {
+                            GameEvent::Ejected { seat: Seat::Seat1, shell }
+                        } else {
+                            GameEvent::Fired {
+                                shooter: Seat::Seat1,
+                                target: Seat::Seat3,
+                                shell,
+                                captured: buckshot_rules::Damage::Single,
+                                applied: 0,
+                                health: 1,
+                            }
+                        };
+                        Heard::Witnessed(event)
+                    }
+                    2 => {
+                        if let Some(chamber) = dealt.first_mut() {
+                            *chamber = flip(*chamber);
+                        }
+                        Heard::Witnessed(GameEvent::Inverted { seat: Seat::Seat1 })
+                    }
+                    3 => Heard::Learned(Secret::Glimpse {
+                        shell: told(dealt.first()),
+                    }),
+                    _ => {
+                        let position = between(tc, 1, 9);
+                        let index = usize::try_from(position).unwrap_or(usize::MAX).saturating_sub(1);
+                        Heard::Learned(Secret::Clue {
+                            position,
+                            shell: told(dealt.get(index)),
+                        })
+                    }
+                };
+                log.push(heard);
+            }
+        }
+        log
+    }
+
+    /// `Shells::marginals` counts what `Shells::orders` lists, and the fixed
+    /// shells and gone counts agree with every listed order.
+    #[hegel::test(test_cases = 1024)]
+    fn marginals_count_the_listed_orders(tc: TestCase) {
+        let log = shell_log(&tc);
+        let shells = if flag(&tc) { Shells::private(&log) } else { Shells::public(&log) };
+        let orders = shells.orders();
+        let Some(marginals) = shells.marginals() else {
+            assert!(orders.is_empty(), "no marginals for {orders:?}");
+            assert!(
+                !shells.is_possible() || shells.load().is_none(),
+                "no marginals for a short possible load"
+            );
+            return;
+        };
+        assert_eq!(usize::try_from(marginals.total_orders).ok(), Some(orders.len()), "{shells:?}");
+        assert_eq!(marginals.remaining, shells.remaining(), "remaining");
+        for order in &orders {
+            assert_eq!(order.len(), shells.remaining(), "{order:?} is not the gun left");
+        }
+        for (offset, counted) in (0u32..).zip(marginals.live_at) {
+            let live = orders.iter().filter(|order| order.nth(offset) == Some(Shell::Live)).count();
+            assert_eq!(usize::try_from(counted).ok(), Some(live), "live at {offset} of {shells:?}");
+            if let Some(known) = shells.known_at(offset) {
+                assert!(orders.iter().all(|order| order.nth(offset) == Some(known)), "{known:?} at {offset}");
+            }
+        }
+        let live: u32 = orders.iter().map(|order| order.live()).sum();
+        assert_eq!(marginals.live_remaining_sum, live, "live shells left");
+        let (live_gone, blank_gone) = shells.exited_counts();
+        assert_eq!(live_gone.saturating_add(blank_gone), shells.gone(), "every gone shell is known");
+        if let Some(load) = shells.load() {
+            for order in &orders {
+                let dealt_live = (0..order.len())
+                    .filter(|offset| (order.nth(*offset) == Some(Shell::Live)) != shells.inverted_at(*offset))
+                    .count();
+                assert_eq!(
+                    u32::try_from(dealt_live).ok(),
+                    load.live.checked_sub(live_gone),
+                    "{order:?} was dealt the load's live shells less the gone ones"
+                );
+            }
+        }
+    }
+
+    /// The size of the next request's answer range: a draw's values or a menu's moves.
+    fn answers(config: &Config, state: &State) -> Option<u32> {
+        match request(config, state) {
+            Request::Draw { range, .. } => Some(range.extra.saturating_add(2)),
+            Request::Choose(menu) => u32::try_from(menu.len()).ok(),
+            Request::Finished | Request::Stuck => None,
+        }
+    }
+
+    /// Plays up to `steps` random answers with a [`Stepper`], feeding each
+    /// answer's notes to an observer, and calls `at_idle` at every Idle point
+    /// with the state, the log so far and the observer.
+    fn play(tc: &TestCase, config: &Config, steps: usize, mut at_idle: impl FnMut(&State, &[Note], &Observer) -> bool) {
+        let started = start(config);
+        let mut state = started.state;
+        let mut log = started.notes.as_slice().to_vec();
+        let mut observer = Observer::new(config.table());
+        observer.observe(&log);
+        let mut stepper = Stepper::default();
+        for _ in 0..steps {
+            if matches!(state.phase, Phase::Idle { .. }) && !at_idle(&state, &log, &observer) {
+                return;
+            }
+            let Some(size) = answers(config, &state) else { return };
+            assert!(
+                stepper.answer(config, &mut state, between(tc, 0, size.saturating_sub(1))),
+                "an answer was refused"
+            );
+            assert!(!stepper.overflowed(), "notes overflowed");
+            observer.observe(stepper.notes());
+            log.extend_from_slice(stepper.notes());
+        }
+    }
+
+    /// An observer fed each answer's notes reads every seat's log as the
+    /// batch functions read the whole log, at every Idle point.
+    #[hegel::test(test_cases = 256)]
+    fn an_observer_reads_the_log_as_the_batch_does(tc: TestCase) {
+        let config = supported_config(&tc);
+        play(&tc, &config, 400, |state, log, observer| {
+            let Phase::Idle { seat: actor } = state.phase else {
+                return true;
+            };
+            for me in config.table().seats().iter() {
+                let heard: Vec<Heard> = hear(log, me).collect();
+                assert_eq!(observer.public_shells(), Shells::public(&heard), "public shells");
+                assert_eq!(observer.private_shells(me), Shells::private(&heard), "{me:?}'s shells");
+                let view = observer.view(&config, state, me);
+                assert_eq!(
+                    (view.public_shells, view.private_shells),
+                    (Shells::public(&heard), Shells::private(&heard)),
+                    "view shells"
+                );
+                let idle = idle_state(&config, &view.board, &heard).expect("an Idle board");
+                assert_eq!(view.load_index, idle.world.load_index, "load index");
+                assert_eq!(observer.load_index(), idle.world.load_index, "load index");
+                for (at, record) in idle.players.entries() {
+                    assert_eq!(view.known_health.get(at), Some(Some(record.health)), "{at:?}'s health");
+                    assert_eq!(view.known_jam.get(at), Some(record.jam), "{at:?}'s jammer");
+                }
+                let menu = match request(&config, state) {
+                    Request::Choose(menu) if me == actor => Some(menu),
+                    Request::Choose(_) | Request::Draw { .. } | Request::Finished | Request::Stuck => None,
+                };
+                assert_eq!(view.menu, menu, "only the actor has a menu");
+            }
+            true
+        });
+    }
+
+    /// Another seat's secret, maybe changed: what the seat was told is hidden from the rest.
+    fn other_secret(tc: &TestCase, secret: Secret) -> Secret {
+        match count(tc, 0, 3) {
+            0 => secret,
+            1 => Secret::Glimpse { shell: shell(tc) },
+            2 => Secret::Clue {
+                position: between(tc, 2, 8),
+                shell: shell(tc),
+            },
+            _ => pick(tc, &[Secret::NoClue, Secret::EmptyBriefcase]),
+        }
+    }
+
+    /// Two states with the same board and the same log as `me` hears it, but
+    /// a different gun order, decks, hidden world counters and other seats'
+    /// secrets, give `me` the same view.
+    #[hegel::test(test_cases = 256)]
+    fn a_view_hides_what_the_seat_cannot_see(tc: TestCase) {
+        let config = supported_config(&tc);
+        let stop = count(&tc, 0, 60);
+        let mut idles = 0usize;
+        play(&tc, &config, 400, |state, log, observer| {
+            if idles < stop {
+                idles = idles.saturating_add(1);
+                return true;
+            }
+            let me = if flag(&tc) {
+                pick(&tc, config.table().seats().as_slice())
+            } else {
+                seat(&tc)
+            };
+            let mut other = Observer::new(config.table());
+            let notes: Vec<Note> = log
+                .iter()
+                .map(|note| match *note {
+                    Note::Told { seat, secret } if seat != me => Note::Told {
+                        seat,
+                        secret: other_secret(&tc, secret),
+                    },
+                    Note::Told { .. } | Note::Shown(_) => *note,
+                })
+                .collect();
+            other.observe(&notes);
+            let hidden = world(&tc);
+            let shells = std::iter::repeat_with(|| shell(&tc)).take(usize::try_from(state.world.gun.len()).unwrap_or(0));
+            let twin = State {
+                world: World {
+                    gun: buckshot_rules::Gun::from_shells(shells).expect("a gun's length"),
+                    decks: hidden.decks,
+                    before_round: hidden.before_round,
+                    load_index: num(&tc),
+                    first_sequence: hidden.first_sequence,
+                    first_turn: hidden.first_turn,
+                    turn: hidden.turn,
+                    first_death: hidden.first_death,
+                    checking_first_death: hidden.checking_first_death,
+                    item_amount: hidden.item_amount,
+                    ..state.world
+                },
+                ..*state
+            };
+            assert_eq!(
+                other.view(&config, &twin, me),
+                observer.view(&config, state, me),
+                "{me:?}'s view depends on what it cannot see"
+            );
+            false
+        });
+    }
+}
