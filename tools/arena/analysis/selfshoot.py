@@ -1,32 +1,17 @@
 #!/usr/bin/env python3
-"""The numbers behind the findings page, from the analysis databases: self-shots below even odds, the loss they and missed items cost, the effort slope at a fixed position, and the seeds a benchmark needs.
 
-Writes one JSON file (no match ids, seeds or accounts in it) that the page's charts and headline figures read. Read-only on every database.
-
-- Clean shot: an agent shot at a chamber its player does not know, with the gun unsawed and the opponent not jammed.
-- Below even: the chance the shell is live, from the player's own information, is under one half. Odds of 1/5 and 4/5 count with 1/4 and 3/4.
-- Search self-shot rate: the share of shots where the production search scores shooting oneself above shooting the opponent, a tie counting half.
-- Missed item: a shot taken when no shot reached the best score, so some item, steal or jam did. The loss share is its points over all points lost.
-- Fixed position: the effort slope within groups of one model's decisions at one exact position (`exact_key`) that two or more efforts played, in
-  points per effort step (off 0, minimal and low 1, medium 2, high 3, xhigh 4, max 5). Its share of the raw slope is the ratio to the slope across all
-  of the model's decisions.
-- G-study: variance components of seat-match means by restricted maximum likelihood, for the 36 model configs on the shared seeds 3000 to 3030, and the
-  seeds a design of two seat-matches per seed needs for a given reliability.
-
-Intervals are 90% percentile bootstraps of whole `matches.seed` clusters: DRAWS multinomial resamples of every seed, one fixed set for all statistics.
-A resample in which a ratio has no denominator is left out of that ratio's interval.
-
-    python3 tools/arena/analysis/selfshoot.py [--db PATH] [--regret PATH] [--knowledge PATH] [--out FILE]
-"""
 
 import argparse
 import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
+from enum import Enum
 from fractions import Fraction
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import regret
@@ -38,7 +23,7 @@ from rules import POINT, ROUNDS
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 
-SEED = 20261123  # numpy generator seed of the resamples, as in the other analyses of this data
+RESAMPLE_SEED = 20261123
 PLACES = 4
 
 STRONG, HAIKU, LUNA = "strong", "haiku", "luna"
@@ -69,36 +54,122 @@ ODDS_BIN = {
     Fraction(4, 5): Fraction(3, 4),
 }
 
-STEP = {"off": 0, "minimal": 1, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
+EFFORT_STEP = {
+    "off": 0,
+    "minimal": 1,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "xhigh": 4,
+    "max": 5,
+}
 
-PANEL_SEEDS = (3000, 3030)
-PER_SEED = 2  # seat-matches of a config on one seed in the design the G-study sizes
-TOP_LOST = 1.0  # points per move: the "top" configs are those at or below it
-RELIABILITIES = (0.8, 0.9)
+SHARED_SEED_START, SHARED_SEED_END = 3000, 3030
+SEAT_MATCHES_PER_SEED = 2
+TOP_MAX_LOST_PER_MOVE = 1.0
+G80, G90 = 0.8, 0.9
+
+
+class SearchVote(float, Enum):
+    OPPONENT = 0.0
+    TIE = 0.5
+    SELF = 1.0
+
+
+class HeadlineFindings(TypedDict):
+    cleanShotsN: int
+    modelRate: float
+    searchRate: float
+    gap: float
+    gapLo: float
+    gapHi: float
+    strongN: int
+    strongModelRate: float
+    strongSearchRate: float
+    strongGap: float
+    strongGapLo: float
+    strongGapHi: float
+    missedItemLossShare: float
+    missedItemLossLo: float
+    missedItemLossHi: float
+    fixedPosEffortSlope: float
+    fixedPosEffortLo: float
+    fixedPosEffortHi: float
+    fixedPosEffortShareOfRaw: float
+
+
+class CurvePoint(TypedDict):
+    group: str
+    pLive: float
+    pLabel: str
+    n: int
+    modelRate: float
+    modelLo: float
+    modelHi: float
+    searchRate: float
+    searchLo: float
+    searchHi: float
+
+
+class SonnetEffortRow(TypedDict):
+    effort: str
+    n: int
+    modelRate: float
+    searchRate: float
+    gap: float
+    gapLo: float
+    gapHi: float
+
+
+class VarianceShares(TypedDict):
+    config: float
+    seed: float
+    configSeed: float
+    residual: float
+
+
+class SeedsNeeded(TypedDict):
+    rounds: float
+    regret: float
+
+
+class GStudyFindings(TypedDict):
+    configs: int
+    seeds: int
+    rounds: VarianceShares
+    regret: VarianceShares
+    seedsG80: SeedsNeeded
+    seedsG90: SeedsNeeded
+    ratioAll: float
+    ratioTop14: float
+
+
+class FindingsPayload(TypedDict):
+    generated: str
+    headline: HeadlineFindings
+    curve: list[CurvePoint]
+    sonnetEffort: list[SonnetEffortRow]
+    gStudy: GStudyFindings
 
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """An agent decision the production search scored. `effort` is the merged effort; `lost` is in points."""
-
     seed: int
     model: str
     effort: str
     position: str
-    lost: float
+    lost_points: float
     missed_item: bool
 
 
 @dataclass(frozen=True, slots=True)
 class Shot:
-    """A clean shot at an unknown chamber. `search_self` is 1, 0.5 or 0 for the search preferring to shoot itself, tying, or not."""
-
     seed: int
     model: str
     effort: str
     odds: Fraction
     self_shot: bool
-    search_self: float
+    search_self: SearchVote
 
     @property
     def group(self) -> str:
@@ -110,11 +181,9 @@ class Shot:
 
 @dataclass(frozen=True, slots=True)
 class SeatMatch:
-    """One seat of a panel match: the config, the seed, the mean points lost per move and the share of the rounds won."""
-
     seed: int
     config: tuple[str, str]
-    lost: float
+    lost_points: float
     rounds: float
 
 
@@ -126,24 +195,24 @@ class Estimate:
 
 
 class Seeds:
-    """The seed-cluster resamples every interval of a run shares."""
-
     def __init__(self, seeds: Iterable[int]):
         self.index = {seed: i for i, seed in enumerate(sorted(set(seeds)))}
         n = len(self.index)
-        self.counts = np.random.default_rng(SEED).multinomial(
+        self.counts = np.random.default_rng(RESAMPLE_SEED).multinomial(
             n, np.full(n, 1 / n), size=DRAWS
         )
 
-    def sums(self, rows: Iterable[tuple[int, Sequence[float]]], width: int):
-        """Per seed, the column sums of its rows: one row per seed, `width` columns."""
+    def sums(
+        self, rows: Iterable[tuple[int, Sequence[float]]], width: int
+    ) -> np.ndarray:
         out = np.zeros((len(self.index), width))
         for seed, values in rows:
             out[self.index[seed]] += values
         return out
 
-    def estimate(self, sums, stat: Callable) -> Estimate:
-        """`stat` reads the columns of the summed rows, as `lambda s: s[1] / s[0]` does for a rate, over the sample and over every resample."""
+    def estimate(
+        self, sums: np.ndarray, stat: Callable[[np.ndarray], np.ndarray]
+    ) -> Estimate:
         with np.errstate(divide="ignore", invalid="ignore"):
             value = stat(sums.sum(axis=0))
             draws = stat((self.counts @ sums).T)
@@ -152,7 +221,6 @@ class Seeds:
 
 
 def shot_scores(values_json: str) -> tuple[int, int]:
-    """The search's scores for shooting oneself and for shooting the one opponent."""
     scores = {m["label"]: m["score"] for m in json.loads(values_json)}
     (opponent,) = [
         s
@@ -162,16 +230,19 @@ def shot_scores(values_json: str) -> tuple[int, int]:
     return scores["Shoot yourself"], opponent
 
 
-def search_self(own: int, opponent: int) -> float:
-    return 1.0 if own > opponent else 0.0 if own < opponent else 0.5
+def search_self(own: int, opponent: int) -> SearchVote:
+    if own > opponent:
+        return SearchVote.SELF
+    if own < opponent:
+        return SearchVote.OPPONENT
+    return SearchVote.TIE
 
 
 def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[Shot]]:
-    """Every scored agent decision of the scored matches, and of those the clean shots at an unknown chamber."""
-    db = connect(str(regret_path), k=knowledge_path)
     decisions, shots = [], []
-    rows = db.execute(
-        """SELECT m.seed, p.model, p.effort, d.chamber IS NULL, d.shot, d.sawed, d.private_orders,
+    with closing(connect(str(regret_path), k=knowledge_path)) as db:
+        rows = db.execute(
+            """SELECT m.seed, p.model, p.effort, d.chamber IS NULL, d.shot, d.sawed, d.private_orders,
                   json_extract(d.private_live_json, '$[0]'), json_extract(d.health_json, '$[1]._tag'),
                   d.exact_key, r.regret, r.best_score, CASE WHEN d.shot IS NOT NULL THEN r.values_json END
            FROM regret r
@@ -179,8 +250,7 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
            JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
            JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
            WHERE r.status = 'searched'"""
-    ).fetchall()
-    db.close()
+        ).fetchall()
     for (
         seed,
         model,
@@ -192,16 +262,17 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
         live,
         jammed,
         position,
-        lost,
+        regret_score,
         best,
         values,
     ) in rows:
         merged = config_effort(model, effort)
-        missed = False
+        missed_item = False
         if shot is not None:
             own, opponent = shot_scores(values)
-            missed = best > max(own, opponent)
-            if unknown and not sawed and jammed != "Jammed":
+            missed_item = best > max(own, opponent)
+            clean_shot = unknown and not sawed and jammed != "Jammed"
+            if clean_shot:
                 shots.append(
                     Shot(
                         seed,
@@ -212,31 +283,30 @@ def load(regret_path: Path, knowledge_path: Path) -> tuple[list[Decision], list[
                         search_self(own, opponent),
                     )
                 )
-        decisions.append(Decision(seed, model, merged, position, lost / POINT, missed))
+        decisions.append(
+            Decision(seed, model, merged, position, regret_score / POINT, missed_item)
+        )
     return decisions, shots
 
 
 def seat_matches(
     db_path: str, regret_path: Path, knowledge_path: Path
 ) -> list[SeatMatch]:
-    """The seats of the scored matches on the panel seeds that have a scored agent decision."""
-    main = connect(db_path)
-    won = {
-        match: Counter(winners.values())
-        for match, winners in round_winners(main).items()
-    }
-    main.close()
-    db = connect(str(regret_path), k=knowledge_path)
-    rows = db.execute(
-        """SELECT r.match_id, p.player, m.seed, p.model, p.effort, AVG(r.regret)
+    with closing(connect(db_path)) as main:
+        won = {
+            match: Counter(winners.values())
+            for match, winners in round_winners(main).items()
+        }
+    with closing(connect(str(regret_path), k=knowledge_path)) as db:
+        rows = db.execute(
+            """SELECT r.match_id, p.player, m.seed, p.model, p.effort, AVG(r.regret)
                FROM regret r
                JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL AND m.seed BETWEEN ? AND ?
                JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
                JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
                WHERE r.status = 'searched' GROUP BY r.match_id, p.player""",
-        PANEL_SEEDS,
-    ).fetchall()
-    db.close()
+            (SHARED_SEED_START, SHARED_SEED_END),
+        ).fetchall()
     return [
         SeatMatch(
             seed,
@@ -249,17 +319,12 @@ def seat_matches(
 
 
 def codes(values: Iterable[Hashable]) -> np.ndarray:
-    """Each value as the number of its place among the sorted distinct values."""
     items = list(values)
     place = {v: i for i, v in enumerate(sorted(set(items), key=repr))}
     return np.array([place[v] for v in items])
 
 
 def reml(y: np.ndarray, factors: Sequence[np.ndarray]) -> list[float]:
-    """Variance components, one per random factor then the residual, of y = mean + a normal effect per level of each factor (factors are level codes) + error.
-
-    Restricted maximum likelihood on the mixed model equations with the residual variance profiled out; the variance ratios are found from several starts, the best kept.
-    """
     n = len(y)
     levels = [int(f.max()) + 1 for f in factors]
     z = np.zeros((n, sum(levels)))
@@ -305,8 +370,6 @@ def reml(y: np.ndarray, factors: Sequence[np.ndarray]) -> list[float]:
 
 @dataclass(frozen=True)
 class Components:
-    """Variance components of a metric over configs, seeds and their interaction."""
-
     config: float
     seed: float
     config_seed: float
@@ -317,9 +380,18 @@ class Components:
         return self.config + self.seed + self.config_seed + self.residual
 
     def seeds_for(self, reliability: float) -> float:
-        """Seeds, each played PER_SEED seat-matches, until the mean over them separates configs with this reliability: G(K) = c / (c + (cs + e / PER_SEED) / K)."""
-        noise = self.config_seed + self.residual / PER_SEED
-        return reliability / (1 - reliability) * noise / self.config
+        signal = self.config
+        noise_per_seed = self.config_seed + self.residual / SEAT_MATCHES_PER_SEED
+        noise_of_mean_at_target = signal / reliability - signal
+        return noise_per_seed / noise_of_mean_at_target
+
+    def shares(self) -> VarianceShares:
+        return {
+            "config": rounded(self.config / self.total),
+            "seed": rounded(self.seed / self.total),
+            "configSeed": rounded(self.config_seed / self.total),
+            "residual": rounded(self.residual / self.total),
+        }
 
 
 def components(
@@ -340,19 +412,18 @@ def components(
 def fixed_position_slope(
     decisions: list[Decision], seeds: Seeds
 ) -> tuple[Estimate, float]:
-    """The slope of points lost on effort step within (model, exact position) groups that two or more steps played, and its ratio to the raw slope within models."""
     groups: dict[tuple[str, str], list[Decision]] = defaultdict(list)
     for d in decisions:
         groups[d.model, d.position].append(d)
     rows, raw = [], defaultdict(lambda: np.zeros(5))
     for d in decisions:
-        x, y = STEP[d.effort.split("/")[0]], d.lost
+        x, y = EFFORT_STEP[d.effort.split("/")[0]], d.lost_points
         raw[d.model] += (1, x, y, x * y, x * x)
     for group in groups.values():
-        x = np.array([STEP[d.effort.split("/")[0]] for d in group], dtype=float)
+        x = np.array([EFFORT_STEP[d.effort.split("/")[0]] for d in group], dtype=float)
         if x.min() == x.max():
             continue
-        y = np.array([d.lost for d in group])
+        y = np.array([d.lost_points for d in group])
         x, y = x - x.mean(), y - y.mean()
         rows.append((min(d.seed for d in group), (x @ y, x @ x)))
     within = seeds.estimate(seeds.sums(rows, 2), lambda s: s[0] / s[1])
@@ -363,8 +434,6 @@ def fixed_position_slope(
 
 @dataclass(frozen=True, slots=True)
 class Rates:
-    """The self-shot rates of the models and of the search over the same shots, and the models' minus the search's."""
-
     models: Estimate
     search: Estimate
     gap: Estimate
@@ -387,12 +456,20 @@ def rounded(x: float, places: int = PLACES) -> float:
     return round(float(x), places)
 
 
-def headline(decisions: list[Decision], shots: list[Shot], seeds: Seeds) -> dict:
+def headline(
+    decisions: list[Decision], shots: list[Shot], seeds: Seeds
+) -> HeadlineFindings:
     below = [s for s in shots if s.odds < EVEN]
     strong = [s for s in below if s.group == STRONG]
     all_below, all_strong = rates(below, seeds), rates(strong, seeds)
     missed = seeds.estimate(
-        seeds.sums(((d.seed, (d.missed_item * d.lost, d.lost)) for d in decisions), 2),
+        seeds.sums(
+            (
+                (d.seed, (d.missed_item * d.lost_points, d.lost_points))
+                for d in decisions
+            ),
+            2,
+        ),
         lambda a: a[0] / a[1],
     )
     slope, share = fixed_position_slope(decisions, seeds)
@@ -419,12 +496,11 @@ def headline(decisions: list[Decision], shots: list[Shot], seeds: Seeds) -> dict
     }
 
 
-def curve(shots: list[Shot], seeds: Seeds) -> list[dict]:
-    """The self-shot rate of models and of the search by group and chance the shell is live."""
+def curve(shots: list[Shot], seeds: Seeds) -> list[CurvePoint]:
     cells: dict[tuple[str, Fraction], list[Shot]] = defaultdict(list)
     for s in shots:
         cells[s.group, ODDS_BIN[s.odds]].append(s)
-    rows = []
+    rows: list[CurvePoint] = []
     for group in (STRONG, HAIKU, LUNA):
         for odds in sorted(o for g, o in cells if g == group):
             cell = cells[group, odds]
@@ -446,9 +522,8 @@ def curve(shots: list[Shot], seeds: Seeds) -> list[dict]:
     return rows
 
 
-def sonnet_effort(shots: list[Shot], seeds: Seeds) -> list[dict]:
-    """Sonnet's clean shots below even, by effort."""
-    rows = []
+def sonnet_effort(shots: list[Shot], seeds: Seeds) -> list[SonnetEffortRow]:
+    rows: list[SonnetEffortRow] = []
     for effort in SONNET_EFFORTS:
         cell = [
             s
@@ -471,45 +546,43 @@ def sonnet_effort(shots: list[Shot], seeds: Seeds) -> list[dict]:
     return rows
 
 
-def g_study(seats: list[SeatMatch]) -> dict:
-    """Variance shares and the seeds needed for a reliability of each metric, over all the panel's configs and over those that lose few points."""
+def seeds_needed(
+    rounds: Components, lost: Components, reliability: float
+) -> SeedsNeeded:
+    return {
+        "rounds": rounded(rounds.seeds_for(reliability), 1),
+        "regret": rounded(lost.seeds_for(reliability), 1),
+    }
+
+
+def seeds_ratio(rounds: Components, lost: Components) -> float:
+    return rounded(rounds.seeds_for(G80) / lost.seeds_for(G80), 1)
+
+
+def g_study(seats: list[SeatMatch]) -> GStudyFindings:
+    configs = {s.config for s in seats}
     mean_lost = {
-        config: np.mean([s.lost for s in seats if s.config == config])
-        for config in {s.config for s in seats}
+        config: np.mean([s.lost_points for s in seats if s.config == config])
+        for config in configs
     }
-    top = [s for s in seats if mean_lost[s.config] <= TOP_LOST]
-    metrics = {"rounds": lambda s: s.rounds, "regret": lambda s: s.lost}
-    everyone = {name: components(seats, metric) for name, metric in metrics.items()}
-    best = {name: components(top, metric) for name, metric in metrics.items()}
-    out: dict = {
-        "configs": len({s.config for s in seats}),
+    top = [s for s in seats if mean_lost[s.config] <= TOP_MAX_LOST_PER_MOVE]
+    rounds = components(seats, lambda s: s.rounds)
+    lost = components(seats, lambda s: s.lost_points)
+    top_rounds = components(top, lambda s: s.rounds)
+    top_lost = components(top, lambda s: s.lost_points)
+    return {
+        "configs": len(configs),
         "seeds": len({s.seed for s in seats}),
+        "rounds": rounds.shares(),
+        "regret": lost.shares(),
+        "seedsG80": seeds_needed(rounds, lost, G80),
+        "seedsG90": seeds_needed(rounds, lost, G90),
+        "ratioAll": seeds_ratio(rounds, lost),
+        "ratioTop14": seeds_ratio(top_rounds, top_lost),
     }
-    for name, c in everyone.items():
-        out[name] = {
-            "config": rounded(c.config / c.total),
-            "seed": rounded(c.seed / c.total),
-            "configSeed": rounded(c.config_seed / c.total),
-            "residual": rounded(c.residual / c.total),
-        }
-    for level, label in zip(RELIABILITIES, ("seedsG80", "seedsG90")):
-        out[label] = {
-            name: rounded(c.seeds_for(level), 1) for name, c in everyone.items()
-        }
-    out["ratioAll"] = rounded(
-        everyone["rounds"].seeds_for(RELIABILITIES[0])
-        / everyone["regret"].seeds_for(RELIABILITIES[0]),
-        1,
-    )
-    out["ratioTop14"] = rounded(
-        best["rounds"].seeds_for(RELIABILITIES[0])
-        / best["regret"].seeds_for(RELIABILITIES[0]),
-        1,
-    )
-    return out
 
 
-def build(db_path: str, regret_path: Path, knowledge_path: Path) -> dict:
+def build(db_path: str, regret_path: Path, knowledge_path: Path) -> FindingsPayload:
     regret.run_of(regret_path)
     decisions, shots = load(regret_path, knowledge_path)
     seeds = Seeds(d.seed for d in decisions)
@@ -523,7 +596,9 @@ def build(db_path: str, regret_path: Path, knowledge_path: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description="Write findings.json, the findings page's numbers, from the analysis databases."
+    )
     parser.add_argument("--db", default=DB)
     parser.add_argument("--regret", type=Path, default=regret.PRODUCTION)
     parser.add_argument("--knowledge", type=Path, default=DERIVED / "knowledge.sqlite")
