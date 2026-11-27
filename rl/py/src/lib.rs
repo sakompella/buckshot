@@ -5,7 +5,8 @@
 //! [`buckshot_env::sft`] as new arrays.
 
 use buckshot_env::{
-    ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, SftConfig, VecEnv,
+    ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, SearchMatchConfig,
+    SearchMatchVec, SearchStep, SftConfig, VecEnv,
 };
 use numpy::{
     PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1, PyReadwriteArray2, PyUntypedArray, PyUntypedArrayMethods,
@@ -266,6 +267,110 @@ fn generate_sft_dataset(
     Ok(dict)
 }
 
+type StepArrays<'py> = (Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<u8>>, Bound<'py, PyArray1<u8>>);
+
+fn step_arrays(py: Python<'_>, n: usize, step: SearchStep) -> PyResult<StepArrays<'_>> {
+    Ok((
+        PyArray1::from_vec(py, step.obs).reshape([n, OBS_DIM])?,
+        PyArray1::from_vec(py, step.action_masks).reshape([n, NUM_ACTIONS])?,
+        PyArray1::from_vec(py, step.active),
+    ))
+}
+
+/// Paired-seed-block matches against `buckshot-search`'s `BoundedV1` engine.
+#[pyclass(module = "buckshot_rl._native")]
+struct NativeSearchMatchVec {
+    vec: SearchMatchVec,
+    default_seed: u64,
+}
+
+#[pymethods]
+impl NativeSearchMatchVec {
+    #[new]
+    #[pyo3(signature = (
+        num_blocks,
+        seats = 2,
+        depth = 7,
+        budget = 2_000_000,
+        reload_samples = 256,
+        pruning = false,
+        seed = 0,
+        num_threads = 0,
+    ))]
+    #[expect(clippy::too_many_arguments, reason = "one keyword per SearchMatchConfig field")]
+    fn new(
+        num_blocks: usize,
+        seats: u8,
+        depth: u32,
+        budget: u64,
+        reload_samples: u32,
+        pruning: bool,
+        seed: u64,
+        num_threads: usize,
+    ) -> PyResult<Self> {
+        let config = SearchMatchConfig {
+            seats,
+            depth,
+            budget,
+            reload_samples,
+            pruning,
+            seed,
+            num_threads,
+        };
+        let vec = SearchMatchVec::new(num_blocks, config).map_err(|error| value_error(&error))?;
+        Ok(Self { vec, default_seed: seed })
+    }
+
+    #[getter]
+    fn num_matches(&self) -> usize {
+        self.vec.num_matches()
+    }
+
+    #[getter]
+    fn num_blocks(&self) -> usize {
+        self.vec.num_blocks()
+    }
+
+    #[getter]
+    fn remaining(&self) -> usize {
+        self.vec.remaining()
+    }
+
+    #[pyo3(signature = (seed = None))]
+    fn reset<'py>(&mut self, py: Python<'py>, seed: Option<u64>) -> PyResult<StepArrays<'py>> {
+        let s = seed.unwrap_or(self.default_seed);
+        let n = self.vec.num_matches();
+        let vec = &mut self.vec;
+        let step = py.detach(|| vec.reset(s)).map_err(|error| value_error(&error))?;
+        step_arrays(py, n, step)
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts the readonly borrow by value")]
+    fn step<'py>(&mut self, py: Python<'py>, actions: PyReadonlyArray1<'py, i64>) -> PyResult<StepArrays<'py>> {
+        let n = self.vec.num_matches();
+        check("actions", actions.as_untyped(), &[n])?;
+        let slice = actions.as_slice()?;
+        let vec = &mut self.vec;
+        let step = py.detach(|| vec.step(slice)).map_err(|error| value_error(&error))?;
+        step_arrays(py, n, step)
+    }
+
+    fn results<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = self.vec.results();
+        let dict = PyDict::new(py);
+        dict.set_item("policy_seats", PyArray1::from_vec(py, out.policy_seats))?;
+        dict.set_item("block_ids", PyArray1::from_vec(py, out.block_ids))?;
+        dict.set_item("match_shares", PyArray1::from_vec(py, out.match_shares))?;
+        dict.set_item("pot_shares", PyArray1::from_vec(py, out.pot_shares))?;
+        dict.set_item("policy_round_wins", PyArray1::from_vec(py, out.policy_round_wins))?;
+        dict.set_item("opponent_round_wins", PyArray1::from_vec(py, out.opponent_round_wins))?;
+        dict.set_item("engine_moves", PyArray1::from_vec(py, out.engine_moves))?;
+        dict.set_item("engine_limited_moves", PyArray1::from_vec(py, out.engine_limited_moves))?;
+        dict.set_item("engine_nodes", PyArray1::from_vec(py, out.engine_nodes))?;
+        Ok(dict)
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OBS_DIM", OBS_DIM)?;
@@ -274,6 +379,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_SEATS", MAX_SEATS)?;
     m.add("ACTION_NAMES", ACTION_NAMES.to_vec())?;
     m.add_class::<NativeVecEnv>()?;
+    m.add_class::<NativeSearchMatchVec>()?;
     m.add_function(wrap_pyfunction!(generate_sft_dataset, m)?)?;
     Ok(())
 }

@@ -59,6 +59,34 @@ class NativeVecEnv:
         npt.NDArray[np.uint8],
     ]: ...
 
+class NativeSearchMatchVec:
+    def __init__(
+        self,
+        num_blocks: int,
+        seats: int = 2,
+        depth: int = 7,
+        budget: int = 2_000_000,
+        reload_samples: int = 256,
+        pruning: bool = False,
+        seed: int = 0,
+        num_threads: int = 0,
+    ) -> None: ...
+    @property
+    def num_matches(self) -> int: ...
+    @property
+    def num_blocks(self) -> int: ...
+    @property
+    def remaining(self) -> int: ...
+    def reset(
+        self,
+        seed: int | None = None,
+    ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint8], npt.NDArray[np.uint8]]: ...
+    def step(
+        self,
+        actions: npt.NDArray[np.int64],
+    ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint8], npt.NDArray[np.uint8]]: ...
+    def results(self) -> dict[str, npt.NDArray[np.generic]]: ...
+
 def generate_sft_dataset(
     num_samples: int,
     seats: int = 2,

@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-from ._native import ACTION_NAMES, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativeVecEnv, generate_sft_dataset
+from ._native import ACTION_NAMES, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativeSearchMatchVec, NativeVecEnv, generate_sft_dataset
 from .rollout import RolloutRecorder
 from .vec_env import BuckshotVecEnv
 
@@ -30,6 +30,7 @@ _LAZY = {
     "SFTConfig": "sft",
     "evaluate_regret": "sft",
     "train_sft": "sft",
+    "evaluate_vs_search": "eval",
     "BuckshotPufferEnv": "puffer",
     "train_puffer": "puffer",
 }
@@ -41,6 +42,7 @@ __all__ = [
     "OBS_DIM",
     "PRIV_OBS_DIM",
     "BuckshotVecEnv",
+    "NativeSearchMatchVec",
     "NativeVecEnv",
     "RolloutRecorder",
     "generate_sft_dataset",
