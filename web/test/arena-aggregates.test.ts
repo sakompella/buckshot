@@ -2,9 +2,10 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { expect, test } from "bun:test";
 
+import { describeModel, keyOf } from "../src/arena/config-catalogue.ts";
 import { configSummaries, pairsOf } from "../src/arena-viewer/aggregates.ts";
 import type { Seat } from "../src/arena-viewer/api.ts";
-import { baseName, keyOf, sumOf, withPotShares } from "../src/arena-viewer/page/data.ts";
+import { sumOf, withPotShares } from "../src/arena-viewer/page/data.ts";
 import { derive } from "../src/arena-viewer/page/derived.ts";
 import { SEAT } from "./fixtures.ts";
 
@@ -40,9 +41,9 @@ test("the kept pairs' sums equal the counts over the matches with a kept seat, u
       }),
     );
 
-    const offModels = tc.draw(gs.arrays(gs.sampledFrom(MODELS.map(baseName)), { maxSize: 2, unique: true }));
+    const offModels = tc.draw(gs.arrays(gs.sampledFrom(MODELS.map((model) => describeModel(model).label)), { maxSize: 2, unique: true }));
     const offEfforts = tc.draw(gs.arrays(gs.sampledFrom(EFFORTS), { maxSize: 2, unique: true }));
-    const isKept = (seat: Seat) => !offModels.includes(baseName(seat.model)) && !offEfforts.includes(seat.effort);
+    const isKept = (seat: Seat) => !offModels.includes(describeModel(seat.model).label) && !offEfforts.includes(seat.effort);
     const { pairs, kept } = derive({ summary: { configs: configSummaries(seats, { seat: [], legalUse: [], useItem: [] }), hasCertain: false, seedBlocks: { blocks: 0, unpaired: 0 } }, pairs: pairsOf(seats) }, { offModels, offEfforts });
 
     const scoredWithKept = played.flatMap((_match, index) => {

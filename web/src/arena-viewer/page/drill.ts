@@ -1,9 +1,10 @@
 import { AsyncData } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { keyOf } from "../../arena/config-catalogue.ts";
 import type { ConfigItems } from "../aggregates.ts";
 import { noteView } from "./charts.ts";
-import { fmtCount, fmtPct, keyOf, MIN_BLOCKS_FOR_INTERVAL } from "./data.ts";
+import { fmtCount, fmtPct, MIN_BLOCKS_FOR_INTERVAL } from "./data.ts";
 import type { ModelStats } from "./derived.ts";
 import { itemBarsView } from "./fates.ts";
 import type { Lazy, Message } from "./model.ts";

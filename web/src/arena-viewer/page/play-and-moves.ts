@@ -1,4 +1,5 @@
-import { groupBy, keyOf, sumOf } from "./data.ts";
+import { keyOf } from "../../arena/config-catalogue.ts";
+import { groupBy, sumOf } from "./data.ts";
 import type { SeatFull } from "./data.ts";
 import { INTERVAL_Z, pairsOf, withTiers } from "./ratings.ts";
 import type { Fitted, Rating } from "./ratings.ts";

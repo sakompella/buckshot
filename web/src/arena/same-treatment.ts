@@ -1,4 +1,4 @@
-import { configOfLabel } from "./model-names.ts";
+import { configOfLabel } from "./config-catalogue.ts";
 import GROUPS from "./same-treatments.json" with { type: "json" };
 
 // Configs that requested different efforts and ran the same: one model whose efforts billed the same reasoning per
@@ -16,9 +16,6 @@ export const configOf = (label: string) => {
 
   return { model, effort: configEffort(model, effort) };
 };
-
-/** The requested efforts a config's effort stands for: one, or a same-treatment group's. */
-export const effortParts = (effort: string): ReadonlyArray<string> => effort.split("/");
 
 /** Whether a config is a same-treatment group. */
 export const isSameTreatment = (effort: string): boolean => effort.includes("/");

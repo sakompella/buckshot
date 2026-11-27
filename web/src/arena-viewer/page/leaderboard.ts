@@ -2,15 +2,15 @@ import { Option } from "effect";
 import { AsyncData } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeConfig, describeModel, effortName } from "../../arena/config-catalogue.ts";
 import { CERTAIN_TYPES } from "../api.ts";
 import type { CertainRate } from "../api.ts";
 import { talliesOf } from "./certain.ts";
 import type { Cell as CertainCell } from "./certain.ts";
 
 import { noteView, termsView } from "./charts.ts";
-import { effortName } from "../../arena/model-names.ts";
 import { isSameTreatment } from "../../arena/same-treatment.ts";
-import { baseName, CERTAIN_NAMES, costPerMove, effortLabel, fmtCount, fmtPct, fmtPoints, fmtRating, fmtSec, fmtShare, fmtUsd, isClaude, isProvisional, PROVISIONAL_BELOW, reasonedShare, reasoningPerMove } from "./data.ts";
+import { CERTAIN_NAMES, costPerMove, fmtCount, fmtPct, fmtPoints, fmtRating, fmtSec, fmtShare, fmtUsd, isProvisional, PROVISIONAL_BELOW, reasonedShare, reasoningPerMove } from "./data.ts";
 import { LUCK_ELO, MOVE_ELO, ROUND_ELO } from "./derived.ts";
 import type { Derived, ModelStats } from "./derived.ts";
 import { drillView } from "./drill.ts";
@@ -90,7 +90,7 @@ const eloBarView = (h: H, scale: EloScale, m: ModelStats, elo: Rating | undefine
     [
       h.div([h.Class("zero"), h.Style({ left: `${percentOf(scale, 0)}%` })], []),
       ...(whisker === null ? [] : [h.div([h.Class(`whisk${whisker.clippedLow ? " clip-lo" : ""}${whisker.clippedHigh ? " clip-hi" : ""}`), h.Style({ left: `${whisker.left}%`, width: `${whisker.right - whisker.left}%` })], [])]),
-      h.div([h.Class(`mark ${isClaude(m.model) ? "a" : "o"}`), h.Style({ left: `${percentOf(scale, elo.rating)}%`, background: m.color })], []),
+      h.div([h.Class(`mark ${describeModel(m.model).isClaude ? "a" : "o"}`), h.Style({ left: `${percentOf(scale, elo.rating)}%`, background: m.color })], []),
       noteView(h, ratingText(elo)),
     ],
   );
@@ -119,12 +119,12 @@ const unreportedMark = (h: H, m: ModelStats): ReadonlyArray<Html | string> => {
 
 /** A config's dot, model name and effort; an effort the measured reasoning disagrees with is marked as requested. */
 const nameView = (h: H, m: ModelStats): ReadonlyArray<Html | string> => {
-  const effort = effortLabel(m.model, m.effort);
+  const effort = describeConfig(m.model, m.effort).effortLabel;
   const mismatch = isEffortMismatch(m);
 
   return [
-    h.span([h.Class(`dot ${isClaude(m.model) ? "a" : "o"}`), h.Style({ background: m.color })], []),
-    `${baseName(m.model)} `,
+    h.span([h.Class(`dot ${describeModel(m.model).isClaude ? "a" : "o"}`), h.Style({ background: m.color })], []),
+    `${describeModel(m.model).label} `,
     ...(effort === "" ? [] : [h.span([h.Class("eff")], [`[${effort}${mismatch ? " (requested)" : ""}]`, ...(mismatch ? [noteView(h, `requested ${effortName(m.effort)}, measured ${fmtCount(reasoningPerMove(m))} reasoning tokens per move`)] : [])])]),
   ];
 };

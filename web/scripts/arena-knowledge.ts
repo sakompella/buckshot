@@ -6,11 +6,11 @@ import { parseArgs } from "node:util";
 import { Database } from "bun:sqlite";
 import { Option, Result, Schema } from "effect";
 
+import { describeModel } from "../src/arena/config-catalogue.ts";
 import type { AgentSource } from "../src/agent/view.ts";
 import { certainAt, emptyLedger, itemMoveOf, knowledgeOf, knownText, ledgerMismatch, ledgerStep, loadLog, positionKeys, relativeText, shotOf, stolenClue } from "../src/analysis/knowledge.ts";
 import type { Knowledge, Ledger } from "../src/analysis/knowledge.ts";
 import { loadPlayer } from "../src/analysis/player.ts";
-import { shortName } from "../src/arena-viewer/page/data.ts";
 import { MoveLine, RunManifest } from "../src/arena/runlog.ts";
 import { GameEvent, Secret } from "../src/domain.ts";
 import type { Seat } from "../src/domain.ts";
@@ -105,7 +105,7 @@ interface DecisionRow {
 const kindOf = (seats: ReadonlyArray<SeatRow>): string => {
   const models = [...new Set(seats.map((seat) => seat.model ?? ""))];
 
-  return models.length === 1 ? `${shortName(models[0] ?? "")} efforts` : "Cross-model";
+  return models.length === 1 ? `${describeModel(models[0] ?? "").compactLabel} efforts` : "Cross-model";
 };
 
 const matches = source

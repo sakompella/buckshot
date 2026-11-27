@@ -1,12 +1,11 @@
-import { EFFORTS, effortName } from "../../arena/model-names.ts";
-import { effortParts } from "../../arena/same-treatment.ts";
+import { describeConfig, EFFORTS, effortParts } from "../../arena/config-catalogue.ts";
 import { BOOTSTRAP_DRAWS } from "../../arena/bootstrap.ts";
 import { mulberry32 } from "../../arena/tournament-stats.ts";
 import type { CertainType, Seat, SeatRegret, Story } from "../api.ts";
 
 // The page's numbers: model labels and colours, per-config stats, ratings and intervals.
 
-/** Where an effort sorts: a same-treatment group at its weakest effort; one model-names.ts does not list before them all. */
+/** Where an effort sorts: a same-treatment group at its weakest effort; one the catalogue does not list before them all. */
 const effortOrder = (effort: string): number => EFFORTS.indexOf(effortParts(effort)[0] ?? effort);
 
 /** Sorts efforts weakest first. */
@@ -29,10 +28,7 @@ const DASH: ReadonlyMap<string, string> = new Map([
 export const dashOf = (effort: string): string => DASH.get(effortParts(effort)[0] ?? effort) ?? "";
 
 interface Base {
-  readonly id: string;
-  readonly name: string;
-  /** The name within its family. */
-  readonly short: string;
+  readonly model: string;
   /** OKLCH lightness, chroma and hue. */
   readonly tone: readonly [number, number, number];
 }
@@ -42,15 +38,15 @@ interface Base {
 // and each step down is clearly darker (contrast on black about 14, 9, 6 and 4.6 to 1, so the darkest still reads as small text):
 // GPT Astra, Sol, Terra 6.1, Terra 5.6, Luna; Claude Opus, Sonnet, Haiku 5.5, Haiku 4.5. Every effort of a model has its colour.
 const BASES: ReadonlyArray<Base> = [
-  { id: "claude-opus-5-5", name: "Opus 5.5", short: "Opus", tone: [0.868, 0.115, 75.8] },
-  { id: "claude-sonnet-5-5", name: "Sonnet 5.5", short: "Sonnet", tone: [0.763, 0.151, 56.7] },
-  { id: "claude-haiku-5-5", name: "Haiku 5.5", short: "Haiku 5.5", tone: [0.647, 0.17, 42.4] },
-  { id: "claude-haiku-4-5", name: "Haiku 4.5", short: "Haiku 4.5", tone: [0.59, 0.14, 50] },
-  { id: "gpt-6-astra", name: "GPT-6 Astra", short: "Astra", tone: [0.89, 0.073, 224.2] },
-  { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", short: "Sol", tone: [0.741, 0.131, 240.2] },
-  { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", short: "Terra 6.1", tone: [0.69, 0.137, 245] },
-  { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", short: "Terra", tone: [0.638, 0.144, 250] },
-  { id: "gpt-6-luna", name: "GPT-6 Luna", short: "Luna", tone: [0.563, 0.128, 250] },
+  { model: "claude-opus-5-5", tone: [0.868, 0.115, 75.8] },
+  { model: "claude-sonnet-5-5", tone: [0.763, 0.151, 56.7] },
+  { model: "claude-haiku-5-5", tone: [0.647, 0.17, 42.4] },
+  { model: "claude-haiku-4-5-20251001", tone: [0.59, 0.14, 50] },
+  { model: "gpt-6-astra", tone: [0.89, 0.073, 224.2] },
+  { model: "gpt-6.1-sol", tone: [0.741, 0.131, 240.2] },
+  { model: "gpt-6.1-terra", tone: [0.69, 0.137, 245] },
+  { model: "gpt-5.6-terra", tone: [0.638, 0.144, 250] },
+  { model: "gpt-6-luna", tone: [0.563, 0.128, 250] },
 ];
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
@@ -76,27 +72,7 @@ export const oklch = (lightness: number, chroma: number, hue: number): string =>
   return `#${linear.map(channel).join("")}`;
 };
 
-const baseOf = (model: string): Base | undefined => BASES.find(({ id }) => model.includes(id));
-
-// An engine seat's label (EngineSeat in arena/agent.ts), read without Effect so this file stays plain TypeScript for the Python checks.
-const ENGINE = /^Engine\/(\d+)\/\d+(\/sampled)?$/;
-
-export const isEngine = (model: string): boolean => ENGINE.test(model);
-
-// The two dealer AIs' seat labels (BOTS in arena/tournament.ts), with the page's names for them.
-const BOT_NAMES = new Map([["Story", "Story dealer AI"], ["DoN", "Double or Nothing dealer AI"]]);
-
-/** A fixed player, not a model: an engine or a dealer AI. The charts draw them as reference lines. */
-export const isFixedPlayer = (model: string): boolean => isEngine(model) || BOT_NAMES.has(model);
-
-/** The page's name for an engine seat such as `Engine/6/20000/sampled` (its depth, and how it values a reload) or a dealer AI. */
-const fixedName = (model: string): string | undefined => {
-  const [, depth, sampled] = ENGINE.exec(model) ?? [];
-
-  return depth === undefined ? BOT_NAMES.get(model) : `Search engine, depth ${depth}${sampled === undefined ? "" : " (sampled reloads)"}`;
-};
-
-export const baseName = (model: string): string => fixedName(model) ?? baseOf(model)?.name ?? model;
+const baseOf = (model: string): Base | undefined => BASES.find((base) => base.model === model);
 
 export const colorOf = (model: string): string => {
   const base = baseOf(model);
@@ -108,38 +84,13 @@ export const colorOf = (model: string): string => {
   return oklch(lightness, chroma, hue);
 };
 
-export const isClaude = (model: string): boolean => model.startsWith("claude");
-
-/** A config: one model at one effort. */
-export const keyOf = (seat: { readonly model: string; readonly effort: string }): string => `${seat.model}|${seat.effort}`;
-
-export const splitKey = (key: string): readonly [string, string] => {
-  const [model = "", effort = ""] = key.split("|");
-
-  return [model, effort];
-};
-
-/** Models with no reasoning-off whose "off" config is low effort plus the immediate-recall prompt (ADR-0048), marked with an asterisk. */
-const PROMPTED_OFF: ReadonlySet<string> = new Set(["gpt-6-astra"]);
-
-export const isPromptedOff = ({ model, effort }: { readonly model: string; readonly effort: string }): boolean => effort === "off" && PROMPTED_OFF.has(model);
-
-/** How the page names a config's effort, everywhere it shows one. */
-export const effortLabel = (model: string, effort: string): string => `${effortParts(effort).map(effortName).join("/")}${isPromptedOff({ model, effort }) ? "*" : ""}`;
-
-export const labelOf = (key: string): string => {
-  const [model, effort] = splitKey(key);
-
-  return effort === "" ? baseName(model) : `${baseName(model)} ${effortLabel(model, effort)}`;
-};
-
 export const CERTAIN_NAMES: Readonly<Record<CertainType, string>> = {
   self_on_live: "Shot itself on a proven live shell",
   gave_up_guaranteed_win: "Shot the opponent, giving up a guaranteed win",
 };
 
 export const baseOrder = (model: string): number => {
-  const index = BASES.findIndex(({ id }) => model.includes(id));
+  const index = BASES.findIndex((base) => base.model === model);
 
   return index < 0 ? BASES.length : index;
 };
@@ -247,8 +198,6 @@ const knownRounds = (seat: Pick<Seat, "story">): Story["rounds"] => (seat.story?
 
 /** What each known round of a match was to a seat: 1 for a round it won, 0 for one it lost. */
 export const roundResults = (seat: Pick<Seat, "story" | "player">): ReadonlyArray<number> => knownRounds(seat).map(({ winner }) => (winner === seat.player ? 1 : 0));
-
-export const shortName = (model: string): string => baseOf(model)?.short ?? baseName(model);
 
 export const withPotShares = (seats: ReadonlyArray<Seat>): ReadonlyArray<SeatFull> => {
   const potOf = new Map([...groupBy(seats, ({ matchId }) => matchId)].map(([matchId, matchSeats]) => [matchId, sumOf(matchSeats.map(({ cash }) => cash ?? 0))]));
@@ -415,5 +364,5 @@ export const resultOf = <S extends { readonly winShare: number | null; readonly 
 
   if (match.status !== "completed") { return "unscored"; }
 
-  return winner === undefined ? `split ${fmtPct(match.seats[0]?.winShare ?? 0)}` : `${labelOf(keyOf(winner))} wins`;
+  return winner === undefined ? `split ${fmtPct(match.seats[0]?.winShare ?? 0)}` : `${describeConfig(winner.model, winner.effort).label} wins`;
 };

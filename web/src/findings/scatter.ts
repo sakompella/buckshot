@@ -3,14 +3,10 @@ import { linScale, logScale } from "../charts/scales.ts";
 import type { Scale } from "../charts/scales.ts";
 import { cellPath, tapCells } from "../charts/tap-cells.ts";
 import { byEffort, groupBy } from "../arena-viewer/page/data.ts";
-import { familiesOf, familyId, isReference, isTopTier } from "./configs.ts";
+import { isTopTier, modelsInShadeOrder } from "./configs.ts";
 import type { Config } from "./configs.ts";
 import { drawing, esc, LAYOUTS, line, px, rating, ratingInterval, svgText, tipped, tokens, usd } from "./svg.ts";
 import type { Layout } from "./svg.ts";
-
-// Figures 2 and 3: the skill score of every model setting against its thinking tokens per move or its cost per match,
-// both on log scales. One shade per model, a model's settings joined from least to most effort, the depth-7 search and
-// the game's two computer players as reference lines, and 90% ranges on the top group.
 
 const FRAME = {
   wide: { width: 960, height: 500, left: 52, right: 944, top: 40, bottom: 440, labelStep: 50 },
@@ -19,14 +15,16 @@ const FRAME = {
 
 const Y_STEP = 50;
 
-/** Cousine's advance is 0.6 em; labels are 12px in the wide layout and 11px in the narrow one. */
-const CHAR_WIDTH = { wide: 7.2, narrow: 6.6 } as const;
+const COUSINE_ADVANCE_EM = 0.6;
+
+const LABEL_FONT_PX = { wide: 12, narrow: 11 } as const;
+
+const CHAR_WIDTH: Readonly<Record<Layout, number>> = { wide: COUSINE_ADVANCE_EM * LABEL_FONT_PX.wide, narrow: COUSINE_ADVANCE_EM * LABEL_FONT_PX.narrow };
 
 const LABEL_HEIGHT = 13;
 
 const REACH = 14;
 
-/** The y axis: every plotted range end, widened to steps of 50 that include 0. */
 const ratingScale = (configs: ReadonlyArray<Config>, bottom: number, top: number): Scale => {
   const ends = configs.flatMap(({ lo, hi }) => [lo, hi]);
   const from = Math.floor(Math.min(0, ...ends) / Y_STEP) * Y_STEP;
@@ -50,27 +48,23 @@ interface Placed {
   readonly anchor: "start" | "middle" | "end";
   readonly text: string;
   readonly box: Box;
-  /** The point the label names. */
-  readonly of: { readonly x: number; readonly y: number };
+  readonly point: { readonly x: number; readonly y: number };
 }
 
-/** The label, and a thin leader from its point when the label sits a step away from it. */
 const labelSvg = (placed: Placed): string => {
-  const { of, box } = placed;
-  const [nearX, nearY] = [Math.min(Math.max(of.x, box.x0), box.x1), Math.min(Math.max(of.y, box.y0), box.y1)];
-  const leader = Math.hypot(nearX - of.x, nearY - of.y) > 12 ? line(of.x, of.y, nearX, nearY, ' class="leader"') : "";
+  const { point, box } = placed;
+  const [nearX, nearY] = [Math.min(Math.max(point.x, box.x0), box.x1), Math.min(Math.max(point.y, box.y0), box.y1)];
+  const leader = Math.hypot(nearX - point.x, nearY - point.y) > 12 ? line(point.x, point.y, nearX, nearY, ' class="leader"') : "";
 
   return `${leader}<text class="pt-label halo" x="${px(placed.x)}" y="${px(placed.y)}" text-anchor="${placed.anchor}">${esc(placed.text)}</text>`;
 };
 
-/** Spots tried around a point, nearest first: right, left, above, below, then the corners and a step further out. */
 const SPOTS: ReadonlyArray<readonly [number, number, Placed["anchor"]]> = [
   [9, 4, "start"], [-9, 4, "end"], [0, -11, "middle"], [0, 19, "middle"],
   [7, -10, "start"], [-7, -10, "end"], [7, 18, "start"], [-7, 18, "end"],
   [0, -25, "middle"], [0, 33, "middle"], [9, -24, "start"], [-9, -24, "end"],
 ];
 
-/** How much of a label's width sits left of its x, by text-anchor. */
 const LEFT_SHARE: Readonly<Record<Placed["anchor"], number>> = { start: 0, middle: 0.5, end: 1 };
 
 const boxOf = (x: number, y: number, anchor: Placed["anchor"], width: number): Box => {
@@ -79,10 +73,6 @@ const boxOf = (x: number, y: number, anchor: Placed["anchor"], width: number): B
   return { x0: x0 - 2, y0: y - LABEL_HEIGHT + 2, x1: x0 + width + 2, y1: y + 3 };
 };
 
-/**
- * Labels for some points, each at the first spot around it that clears the plot's edges, every point and every label
- * placed before it, or the spot that overlaps least when none does.
- */
 const placeLabels = (wanted: ReadonlyArray<{ readonly x: number; readonly y: number; readonly text: string }>, points: ReadonlyArray<{ readonly x: number; readonly y: number }>, bounds: Box, taken: ReadonlyArray<Box>, charWidth: number): ReadonlyArray<Placed> => {
   const obstacles: Array<Box> = [...taken, ...points.map(({ x, y }) => ({ x0: x - 6, y0: y - 6, x1: x + 6, y1: y + 6 }))];
   const placed: Array<Placed> = [];
@@ -95,7 +85,7 @@ const placeLabels = (wanted: ReadonlyArray<{ readonly x: number; readonly y: num
       const outside = Math.max(0, bounds.x0 - box.x0) + Math.max(0, box.x1 - bounds.x1) + Math.max(0, bounds.y0 - box.y0) + Math.max(0, box.y1 - bounds.y1);
       const cost = outside * 100 + obstacles.reduce((total, other) => total + overlap(box, other), 0);
 
-      return { label: { x: x + dx, y: y + dy, anchor, text, box, of: { x, y } }, cost, order };
+      return { label: { x: x + dx, y: y + dy, anchor, text, box, point: { x, y } }, cost, order };
     }).toSorted((left, right) => left.cost - right.cost || left.order - right.order);
 
     const best = scored[0]?.label;
@@ -109,15 +99,12 @@ const placeLabels = (wanted: ReadonlyArray<{ readonly x: number; readonly y: num
   return placed;
 };
 
-/** What one figure plots along x, and how it names it. */
 export interface XAxis {
   readonly of: (config: Config) => number | null;
   readonly scale: (left: number, right: number) => Scale;
   readonly ticks: ReadonlyArray<readonly [number, string]>;
   readonly title: Readonly<Record<Layout, string>>;
-  /** A point's label: its name and its x value. */
   readonly label: (config: Config, layout: Layout) => string;
-  /** The settings named in the narrow layout, where the wide layout names the whole top group. */
   readonly narrowNames: (configs: ReadonlyArray<Config>) => ReadonlyArray<Config>;
   readonly extras: (plotted: ReadonlyArray<Config>, x: Scale, y: Scale, layout: Layout) => { readonly svg: ReadonlyArray<string>; readonly taken: ReadonlyArray<Box> };
 }
@@ -136,26 +123,25 @@ const scatterDrawing = (configs: ReadonlyArray<Config>, axis: XAxis, layout: Lay
   const xOf = (config: Config) => x.at(axis.of(config) ?? 0);
   const at = plotted.map((config) => ({ x: xOf(config), y: y.at(config.rating) }));
   const cells = tapCells(at, REACH);
-  const references = configs.filter(isReference);
+  const references = configs.filter(({ isReference }) => isReference);
   const top = plotted.filter(isTopTier);
   const charWidth = CHAR_WIDTH[layout];
 
-  const lines = [...groupBy(plotted, ({ family }) => family)].flatMap(([family, members]) => {
+  const lines = [...groupBy(plotted, ({ model }) => model)].flatMap(([model, members]) => {
     const ordered = members.toSorted((left, right) => byEffort(left.effort, right.effort));
 
-    return ordered.length < 2 ? [] : [`<polyline class="join" data-family="${familyId(family)}" points="${ordered.map((config) => `${px(xOf(config))},${px(y.at(config.rating))}`).join(" ")}"/>`];
+    return ordered.length < 2 ? [] : [`<polyline class="join" data-family="${model}" points="${ordered.map((config) => `${px(xOf(config))},${px(y.at(config.rating))}`).join(" ")}"/>`];
   });
 
-  const whiskers = top.map((config) => line(xOf(config), y.at(config.lo), xOf(config), y.at(config.hi), ` class="whisker" data-family="${familyId(config.family)}"`));
+  const whiskers = top.map((config) => line(xOf(config), y.at(config.lo), xOf(config), y.at(config.hi), ` class="whisker" data-family="${config.model}"`));
 
   const pointBoxes = at.map((spot) => ({ x0: spot.x - 10, y0: spot.y - 10, x1: spot.x + 10, y1: spot.y + 10 }));
   const covered = (box: Box) => pointBoxes.reduce((total, other) => total + overlap(box, other), 0);
 
-  /** Each reference line's label at the plot's right end, or its left end when that clears more of the points. */
   const referenceLines = references.map((config) => {
     const ry = y.at(config.rating);
-    const isSearch = config.model.startsWith("Engine/");
-    const text = isSearch ? `${config.short} (0)` : config.short;
+    const isSearch = config.kind === "engine";
+    const text = isSearch ? `${config.compactLabel} (0)` : config.compactLabel;
     const width = text.length * charWidth;
     const [startBox, endBox] = [boxOf(frame.left + 4, ry - 5, "start", width), boxOf(frame.right - 2, ry - 5, "end", width)];
     const atRight = covered(endBox) <= covered(startBox);
@@ -174,7 +160,7 @@ const scatterDrawing = (configs: ReadonlyArray<Config>, axis: XAxis, layout: Lay
   const marks = plotted.map((config, index) => {
     const spot = at[index] ?? { x: 0, y: 0 };
 
-    return tipped(scatterTip(config), `<path class="hit" d="${cellPath(cells[index] ?? [])}"/>${mark(config, spot.x, spot.y)}`, ` data-family="${familyId(config.family)}"`);
+    return tipped(scatterTip(config), `<path class="hit" d="${cellPath(cells[index] ?? [])}"/>${mark(config, spot.x, spot.y)}`, ` data-family="${config.model}"`);
   });
 
   const body = [
@@ -193,14 +179,11 @@ const scatterDrawing = (configs: ReadonlyArray<Config>, axis: XAxis, layout: Lay
   return drawing(layout, frame.width, frame.height, label, body.join(""));
 };
 
-/** A legend of the models, in shade order, Anthropic's circles then OpenAI's squares. */
 const legend = (configs: ReadonlyArray<Config>): string => {
-  const claude = new Set(configs.flatMap(({ isClaude, family }) => (isClaude ? [family] : [])));
+  const items = modelsInShadeOrder(configs).map(({ model, modelLabel, isClaude }) => {
+    const swatch = isClaude ? '<circle cx="6" cy="6" r="5"/>' : '<rect x="1.5" y="1.5" width="9" height="9" rx="1"/>';
 
-  const items = familiesOf(configs).map((family) => {
-    const swatch = claude.has(family) ? '<circle cx="6" cy="6" r="5"/>' : '<rect x="1.5" y="1.5" width="9" height="9" rx="1"/>';
-
-    return `<li data-family="${familyId(family)}"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${swatch}</svg>${esc(family)}</li>`;
+    return `<li data-family="${model}"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${swatch}</svg>${esc(modelLabel)}</li>`;
   });
 
   return `<ul class="legend" aria-label="Models">${items.join("")}</ul>`;
@@ -210,7 +193,6 @@ const scatterFigure = (configs: ReadonlyArray<Config>, axis: XAxis, label: strin
 
 const noExtras: XAxis["extras"] = () => ({ svg: [], taken: [] });
 
-/** Below one token a move, a setting sits in the lane at 0.3. */
 const THINKING_FLOOR = 0.3;
 
 const THINKING: XAxis = {
@@ -218,7 +200,7 @@ const THINKING: XAxis = {
   scale: (left, right) => logScale(THINKING_FLOOR, 20_000, left + 10, right - 6),
   ticks: [[THINKING_FLOOR, "<1"], [1, "1"], [10, "10"], [100, "100"], [1000, "1k"], [10_000, "10k"]],
   title: { wide: "Thinking tokens per move, log scale", narrow: "Thinking tokens / move, log" },
-  label: (config, layout) => (layout === "wide" ? `${config.short} \u00b7 ${tokens(config.tokensPerMove ?? 0)}` : config.short),
+  label: (config, layout) => (layout === "wide" ? `${config.compactLabel} \u00b7 ${tokens(config.tokensPerMove ?? 0)}` : config.compactLabel),
   narrowNames: (plotted) => {
     const top = plotted.filter(isTopTier).toSorted((left, right) => (left.tokensPerMove ?? 0) - (right.tokensPerMove ?? 0));
 
@@ -227,13 +209,10 @@ const THINKING: XAxis = {
   extras: noExtras,
 };
 
-/** Figure 2 in both layouts, under a legend of the models. */
 export const thinkingFigure = (configs: ReadonlyArray<Config>): string => scatterFigure(configs, THINKING, "Chart. Skill score against thinking tokens per move for every model setting, one line per model.");
 
-/** The model settings with a cost, which Figure 3 places. */
 export const pricedOf = (configs: ReadonlyArray<Config>): ReadonlyArray<Config> => configs.filter(({ isFixed, cost }) => !isFixed && cost > 0);
 
-/** The top group's cheapest and dearest model settings, the ends of Figure 3's bracket. */
 export const topTierRange = (configs: ReadonlyArray<Config>): readonly [Config, Config] | undefined => {
   const top = pricedOf(configs).filter(isTopTier).toSorted((left, right) => left.cost - right.cost);
   const [cheapest, dearest] = [top[0], top.at(-1)];
@@ -241,7 +220,6 @@ export const topTierRange = (configs: ReadonlyArray<Config>): readonly [Config, 
   return cheapest === undefined || dearest === undefined ? undefined : [cheapest, dearest];
 };
 
-/** How many times the dearest top-group setting costs the cheapest, rounded. */
 export const priceRatio = (configs: ReadonlyArray<Config>): number => {
   const range = topTierRange(configs);
 
@@ -253,7 +231,7 @@ const COST: XAxis = {
   scale: (left, right) => logScale(0.003, 6, left, right),
   ticks: [0.01, 0.03, 0.1, 0.3, 1, 3].map((tick) => [tick, `$${tick}`] as const),
   title: { wide: "Cost per match at list price, log scale", narrow: "Cost per match, log" },
-  label: (config, layout) => (layout === "wide" ? `${config.short} ${usd(config.cost)}` : config.short),
+  label: (config, layout) => (layout === "wide" ? `${config.compactLabel} ${usd(config.cost)}` : config.compactLabel),
   narrowNames: (plotted) => topTierRange(plotted) ?? [],
   extras: (plotted, x, y, layout) => {
     const frontier = paretoFrontier(plotted.filter(({ isProvisional }) => !isProvisional).map((config) => ({ x: config.cost, rating: config.rating })));
@@ -275,5 +253,4 @@ const COST: XAxis = {
   },
 };
 
-/** Figure 3 in both layouts, under a legend of the models. */
 export const costFigure = (configs: ReadonlyArray<Config>): string => scatterFigure(configs, COST, "Chart. Skill score against cost per match for every model setting, one line per model, with the best score at each price as a dashed step.");

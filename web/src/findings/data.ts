@@ -2,13 +2,9 @@ import { Schema } from "effect";
 
 import { Summary } from "../arena-viewer/aggregates.ts";
 
-// The findings page's numbers, decoded at build time from the two files in web/online/data: the arena export's
-// summary.json and findings.json, which tools/arena/analysis/selfshoot.py writes. Rates and shares are fractions, gaps
-// are fractions too (0.377 is +37.7 points), effort slopes are points of round-win chance.
-
 const Share = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
 
-const Signed = Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }));
+const SignedFraction = Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }));
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -22,15 +18,15 @@ const Headline = Schema.Struct({
   cleanShotsN: Count,
   modelRate: Share,
   searchRate: Share,
-  gap: Signed,
-  gapLo: Signed,
-  gapHi: Signed,
+  gap: SignedFraction,
+  gapLo: SignedFraction,
+  gapHi: SignedFraction,
   strongN: Count,
   strongModelRate: Share,
   strongSearchRate: Share,
-  strongGap: Signed,
-  strongGapLo: Signed,
-  strongGapHi: Signed,
+  strongGap: SignedFraction,
+  strongGapLo: SignedFraction,
+  strongGapHi: SignedFraction,
   missedItemLossShare: Share,
   missedItemLossLo: Share,
   missedItemLossHi: Share,
@@ -40,7 +36,6 @@ const Headline = Schema.Struct({
   fixedPosEffortShareOfRaw: Share,
 });
 
-/** One P(live) value for one group of models: how often they shot themselves, and how often the depth-7 search preferred that on the same states. */
 export const CurvePoint = Schema.Struct({
   group: Schema.Literals(GROUPS),
   pLive: Share,
@@ -56,7 +51,7 @@ export const CurvePoint = Schema.Struct({
 
 export type CurvePoint = typeof CurvePoint.Type;
 
-export const EffortRow = Schema.Struct({ effort: Schema.Literals(SONNET_EFFORTS), n: Count, modelRate: Share, searchRate: Share, gap: Signed, gapLo: Signed, gapHi: Signed });
+export const EffortRow = Schema.Struct({ effort: Schema.Literals(SONNET_EFFORTS), n: Count, modelRate: Share, searchRate: Share, gap: SignedFraction, gapLo: SignedFraction, gapHi: SignedFraction });
 
 export type EffortRow = typeof EffortRow.Type;
 
@@ -72,7 +67,6 @@ const GStudy = Schema.Struct({ configs: Count, seeds: Count, rounds: Split, regr
 
 const BELOW_EVEN = 0.5;
 
-/** A clean shot below even odds, the population every self-shot claim is about. */
 export const isBelowEven = ({ pLive }: { readonly pLive: number }): boolean => pLive < BELOW_EVEN;
 
 export const Findings = Schema.Struct({

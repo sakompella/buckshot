@@ -5,10 +5,10 @@ import { dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { Option, Result, Schema } from "effect";
 
+import { configLabel } from "../arena/config-catalogue.ts";
 import { agentGame } from "../agent/view.ts";
 import { costOf, DEFAULT_PRICES, loadPrices } from "../arena/cost.ts";
 import { AgentId } from "../arena/agent.ts";
-import { configLabel } from "../arena/model-names.ts";
 import { CallLine, EventLine, RunManifest } from "../arena/runlog.ts";
 import type { MoveLine } from "../arena/runlog.ts";
 import { MatchManifest, manifestProblems, TournamentFile, tournamentOf } from "../arena/tournament-dir.ts";

@@ -1,7 +1,7 @@
 import { Result } from "effect";
 
+import { describeModel, effortName } from "../src/arena/config-catalogue.ts";
 import { DEFAULT_PRICES, loadPrices } from "../src/arena/cost.ts";
-import { effortName, modelName } from "../src/arena/model-names.ts";
 import { readTournamentFile, tournamentOf } from "../src/arena/tournament-dir.ts";
 import { FEW_SEEDS, reportOf } from "../src/arena/tournament-report.ts";
 import type { Report } from "../src/arena/tournament-report.ts";
@@ -16,7 +16,7 @@ import { modelEntrant } from "../src/arena/tournament.ts";
 // listed and left out. Prices come from src/arena/prices.json. --among
 // reports only the matches whose entrants are all in that comma-separated list,
 // such as one phase of a tournament. Models print under their names (see
-// src/arena/model-names.ts) with the effort the tournament's config gives the
+// src/arena/config-catalogue.ts) with the effort the tournament's config gives the
 // entrant, as a column of its own; --json keeps the entrant names.
 // Usage: bun scripts/arena-stats.ts <tournament dir> [--among a,b,c] [--json]
 
@@ -55,7 +55,7 @@ const money = (dollars: number): string => `$${dollars.toFixed(4)}`;
 const modelAndEffort = (entrant: string): readonly [string, string] => {
   const model = modelEntrant(tournament.config, entrant);
 
-  return model === undefined ? [entrant, "-"] : [modelName(model.model), effortName(model.effort)];
+  return model === undefined ? [entrant, "-"] : [describeModel(model.model).label, effortName(model.effort)];
 };
 
 /** An entrant in a sentence: its model name, then its effort in brackets. */
@@ -77,7 +77,7 @@ const table = (header: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<
 const nameKey = (): string => {
   const ids = [...new Set(Object.values(tournament.config.entrants).flatMap((entrant) => ("model" in entrant ? [entrant.model] : [])))];
 
-  return ids.flatMap((id) => (modelName(id) === id ? [] : [`${modelName(id)} is ${id}`])).join("; ");
+  return ids.flatMap((id) => (describeModel(id).label === id ? [] : [`${describeModel(id).label} is ${id}`])).join("; ");
 };
 
 const text = (stats: Report): string => {

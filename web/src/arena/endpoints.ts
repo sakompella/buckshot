@@ -9,9 +9,9 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 
+import { configLabel } from "./config-catalogue.ts";
 import { THINKING_LEVELS } from "./agent.ts";
 import type { AgentId } from "./agent.ts";
-import { configLabel } from "./model-names.ts";
 
 // Where each agent's model lives, read once from the environment (.env). Agent
 // A is configured by PLAYER_A_ANT_URL and _ANT_KEY for the Anthropic Messages

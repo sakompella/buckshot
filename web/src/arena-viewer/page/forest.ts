@@ -1,6 +1,7 @@
 import type { Html, HtmlBuilder } from "foldkit/html";
 
-import { fmtRating, isClaude, isFixedPlayer } from "./data.ts";
+import { describeModel } from "../../arena/config-catalogue.ts";
+import { fmtRating } from "./data.ts";
 import type { Derived, ModelStats } from "./derived.ts";
 import { inRankOrder } from "./leaderboard.ts";
 import type { Message } from "./model.ts";
@@ -36,8 +37,8 @@ const ratedOf = (stats: ReadonlyArray<ModelStats>, ratings: ReadonlyMap<string, 
 
 export const forestView = (h: H, derived: Derived): Html => {
   const ranked = inRankOrder(derived.pooled, derived.ranks, derived.ratings).filter(({ key }) => derived.ranks.has(key));
-  const rows = ratedOf(ranked.filter(({ model }) => !isFixedPlayer(model)), derived.ratings);
-  const anchors = ratedOf(ranked.filter(({ model }) => isFixedPlayer(model)), derived.ratings);
+  const rows = ratedOf(ranked.filter(({ model }) => describeModel(model).kind === "model"), derived.ratings);
+  const anchors = ratedOf(ranked.filter(({ model }) => describeModel(model).kind !== "model"), derived.ratings);
 
   if (rows.length === 0) { return h.p([h.Class("k")], ["No ranked config for this filter."]); }
 
@@ -60,7 +61,7 @@ export const forestView = (h: H, derived: Derived): Html => {
           [m.label],
           [
             ...(elo.interval === null ? [] : [h.div([h.Class("fci"), h.Style({ left: `${scale.at(elo.interval.lo)}%`, width: `${scale.at(elo.interval.hi) - scale.at(elo.interval.lo)}%`, background: m.color })], [])]),
-            h.div([h.Class(`fdot ${isClaude(m.model) ? "a" : "o"}`), h.Style({ ...left(elo.rating), background: m.color })], []),
+            h.div([h.Class(`fdot ${describeModel(m.model).isClaude ? "a" : "o"}`), h.Style({ ...left(elo.rating), background: m.color })], []),
           ],
           [fmtRating(elo.rating), ...(elo.interval === null ? [] : [h.span([h.Class("sr")], [`, ${INTERVAL_PERCENT} interval`]), h.span([h.Class("pm")], [` ${fmtRating(elo.interval.lo)} to ${fmtRating(elo.interval.hi)}`])])],
         ),

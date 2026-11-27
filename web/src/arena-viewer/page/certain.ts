@@ -1,11 +1,12 @@
 import { Option } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeConfig, describeModel, keyOf } from "../../arena/config-catalogue.ts";
 import { CERTAIN_TYPES } from "../api.ts";
 import type { CertainMistakes, CertainRate, CertainType, OpportunityType } from "../api.ts";
 import { linScale } from "../../charts/scales.ts";
 import { anchorId, chartWidth, REFERENCE, REFERENCE_DASH, tippedDot } from "./charts.ts";
-import { baseName, baseOrder, CERTAIN_NAMES, byEffort, colorOf, effortLabel, fmtShare, fmtTime, groupBy, keyOf, labelOf, shortName, sumOf } from "./data.ts";
+import { baseOrder, CERTAIN_NAMES, byEffort, colorOf, fmtShare, fmtTime, groupBy, sumOf } from "./data.ts";
 import type { MatchRow, SeatFull } from "./data.ts";
 import { memoLast } from "./derived.ts";
 import { Message } from "./model.ts";
@@ -165,7 +166,7 @@ const matchesView = (h: H, listed: ReadonlyArray<Listed>): Html =>
         [h.Class("chip")],
         [
           opponent === undefined ? h.empty : h.i([h.Style({ background: colorOf(opponent.model) })], []),
-          `${fmtTime(startedAt)}${opponent === undefined ? "" : ` · vs ${labelOf(keyOf(opponent))}`}${count > 1 ? ` · ${count} mistakes` : ""}`,
+          `${fmtTime(startedAt)}${opponent === undefined ? "" : ` · vs ${describeConfig(opponent.model, opponent.effort).label}`}${count > 1 ? ` · ${count} mistakes` : ""}`,
         ],
       ),
     ),
@@ -180,7 +181,7 @@ const rowView = (h: H, maybeLinks: Option.Option<CertainLinks>, row: Row, maybeO
       row.key,
       [h.Class(Option.isSome(open) ? "sel" : "")],
       [
-        h.td([], [h.span([h.Class("dot"), h.Style({ background: colorOf(row.model) })], []), `${baseName(row.model)} `, h.span([h.Class("eff")], [`[${effortLabel(row.model, row.effort)}]`])]),
+        h.td([], [h.span([h.Class("dot"), h.Style({ background: colorOf(row.model) })], []), `${describeModel(row.model).label} `, h.span([h.Class("eff")], [`[${describeConfig(row.model, row.effort).effortLabel}]`])]),
         ...row.cells.map((cell) => cellView(h, cell, isLinked ? { key: row.key, isOpen: Option.exists(open, ({ type }) => type === cell.type) } : null)),
       ],
     ),
@@ -256,7 +257,7 @@ const panelView = (h: H, type: CertainType, models: ReadonlyArray<Row>, pooled: 
         const color = colorOf(model);
         const counts = cell.opportunities === 0 ? "–" : `${cell.mistakes.toLocaleString()} / ${cell.opportunities.toLocaleString()}`;
         const bounds = boundsOf(cell);
-        const name = isNarrow ? shortName(model) : baseName(model);
+        const name = isNarrow ? describeModel(model).compactLabel : describeModel(model).label;
 
         return h.g(
           [],
@@ -272,7 +273,7 @@ const panelView = (h: H, type: CertainType, models: ReadonlyArray<Row>, pooled: 
                     tippedDot(
                       h,
                       anchorId("certain", type, model),
-                      `${baseName(model)} · ${cell.mistakes.toLocaleString()} of ${cell.opportunities.toLocaleString()} opportunities, ${fmtShare(cell.mistakes / cell.opportunities)}${fmtBounds(cell)}`,
+                      `${describeModel(model).label} · ${cell.mistakes.toLocaleString()} of ${cell.opportunities.toLocaleString()} opportunities, ${fmtShare(cell.mistakes / cell.opportunities)}${fmtBounds(cell)}`,
                       String(x.at(cell.mistakes / cell.opportunities)),
                       String(y),
                       "3.5",

@@ -1,10 +1,11 @@
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeModel, splitKey } from "../../arena/config-catalogue.ts";
 import { addBehavior, NO_BEHAVIOR, sumFates } from "../aggregates.ts";
 import type { Behavior, ConfigItems, Fates } from "../aggregates.ts";
 import { ITEMS } from "../api.ts";
 import { anchorId, markTip } from "./charts.ts";
-import { baseName, baseOrder, colorOf, groupBy, splitKey, sumOf } from "./data.ts";
+import { baseOrder, colorOf, groupBy, sumOf } from "./data.ts";
 import { memoLast } from "./derived.ts";
 import { itemIconOf } from "./items.ts";
 import type { Message } from "./model.ts";
@@ -69,7 +70,7 @@ const useRowsOf = (focal: ReadonlyArray<ConfigItems>): ReadonlyArray<UseRow> =>
     .map(([model, played]): UseRow => {
       const behavior = played.reduce((sum, { behavior: own }) => addBehavior(sum, own), NO_BEHAVIOR);
       const { moves, available, itemActions } = behavior;
-      const name = baseName(model);
+      const name = describeModel(model).label;
       const share = useShare(behavior);
       const used = share === null ? "no move had an item available" : `${pct(share)} of ${available.toLocaleString()} moves with an item available used one`;
       const perHundred = moves === 0 ? "" : `, ${(itemActions / moves * 100).toFixed(1)} item actions per 100 of ${moves.toLocaleString()} moves`;

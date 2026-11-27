@@ -3,9 +3,6 @@ import type { Findings } from "./data.ts";
 import { isBelowEven } from "./data.ts";
 import { esc, pct, px } from "./svg.ts";
 
-// The 1200x630 card crawlers show for a shared link: one title and Figure 1's two curves, drawn big, with the two rates
-// below 50% live. scripts/og-image.ts renders it with the page's own fonts.
-
 export const OG_WIDTH = 1200;
 
 export const OG_HEIGHT = 630;

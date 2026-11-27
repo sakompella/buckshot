@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
-import { configsOf, familiesOf, isTopTier } from "../src/findings/configs.ts";
+import { configsOf, isTopTier, modelsInShadeOrder } from "../src/findings/configs.ts";
 import { decodeFindingsData } from "../src/findings/data.ts";
 import type { FindingsData } from "../src/findings/data.ts";
 import { ogCard } from "../src/findings/og.ts";
+import { renderFindingsPage } from "../src/findings/plugin.ts";
 import { articleHtml } from "../src/findings/page.ts";
 import { costFigure, thinkingFigure, topTierRange } from "../src/findings/scatter.ts";
 import { selfShotFigure } from "../src/findings/selfshoot.ts";
@@ -57,8 +59,8 @@ test("the self-shot figure marks every curve point, the search on the strong sta
 });
 
 test("every model the data holds has a shade, in the legend above each scatter", () => {
-  expect(familiesOf(CONFIGS)).toEqual(["Opus 5.5", "Sonnet 5.5", "Terra 6.1", "Sol 6.1"]);
-  expect([...thinkingFigure(CONFIGS).matchAll(/<li data-family="([^"]+)"/g)].map(([, id]) => id)).toEqual(["opus-5-5", "sonnet-5-5", "terra-6-1", "sol-6-1"]);
+  expect(modelsInShadeOrder(CONFIGS).map(({ modelLabel }) => modelLabel)).toEqual(["Opus 5.5", "Sonnet 5.5", "Terra 6.1", "Sol 6.1"]);
+  expect([...thinkingFigure(CONFIGS).matchAll(/<li data-family="([^"]+)"/g)].map(([, id]) => id)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.1-terra", "gpt-6.1-sol"]);
 });
 
 test("the thinking scatter places the settings with a thinking count, with the search and the game's AI as reference lines", () => {
@@ -76,8 +78,8 @@ test("the cost scatter places every priced setting, joins a model's efforts and 
   const [wide = ""] = drawingsOf(costFigure(CONFIGS));
 
   expect(tipsOf(wide)).toHaveLength(MODELS.length);
-  expect([...wide.matchAll(/<polyline class="join" data-family="([^"]+)"/g)].map(([, id]) => id)).toEqual(["sonnet-5-5"]);
-  expect(topTierRange(CONFIGS)?.map(({ short }) => short)).toEqual(["Terra 6.1 max", "Sonnet 5.5 max"]);
+  expect([...wide.matchAll(/<polyline class="join" data-family="([^"]+)"/g)].map(([, id]) => id)).toEqual(["claude-sonnet-5-5"]);
+  expect(topTierRange(CONFIGS)?.map(({ compactLabel }) => compactLabel)).toEqual(["Terra 6.1 max", "Sonnet 5.5 max"]);
   expect(wide).toContain("38x the price, same top group");
   expect(wide).toContain('class="frontier"');
 });
@@ -119,4 +121,17 @@ test("the share card holds one title and the strong models' and the search's rat
   const card = ogCard(DATA.findings);
 
   expect([...card.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(([, text]) => text)).toEqual(["Two blanks, one live", "50% live", "80%", "17%"]);
+});
+
+test("findings.html holds no counts or rates of its own: the build fills its meta tags and article from the data", () => {
+  const template = readFileSync(new URL("../findings.html", import.meta.url), "utf8");
+  const page = renderFindingsPage(template, JSON.stringify(SUMMARY_JSON), JSON.stringify(FINDINGS_JSON));
+  const meta = (attribute: string) => new RegExp(`<meta ${attribute} content="([^"]*)"`).exec(page)?.[1];
+
+  expect(template).not.toMatch(/\d+%|\d+ (settings|models)/);
+  expect(page).not.toMatch(/\{\{findings:|<!-- findings:/);
+  expect(meta('name="description"')).toStartWith("5 settings of 4 AI models");
+  expect(meta('property="og:description"')).toContain("80% of plain shots. A depth-7 search does so on 17%.");
+  expect(meta('property="og:image:alt"')).toContain("about 80% of the time");
+  expect(meta('property="og:image:width"')).toBe("1200");
 });

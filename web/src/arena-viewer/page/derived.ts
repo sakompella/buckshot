@@ -1,6 +1,6 @@
+import { describeConfig, describeModel, effortParts, keyOf } from "../../arena/config-catalogue.ts";
 import type { ConfigSummary, Pair, Runs, SeedBlocks } from "../aggregates.ts";
-import { effortParts } from "../../arena/same-treatment.ts";
-import { baseName, colorOf, dashOf, isProvisional, keyOf, labelOf, matchRows } from "./data.ts";
+import { colorOf, dashOf, isProvisional, matchRows } from "./data.ts";
 import type { MatchRow, SeatFull } from "./data.ts";
 import type { Filter, Loaded } from "./model.ts";
 import type { Rating } from "./ratings.ts";
@@ -61,7 +61,7 @@ export const modelStatsOf = memoLast((configs: ReadonlyArray<ConfigSummary>): Re
   configs.map((config) => {
     const key = keyOf(config);
 
-    return { ...config, key, label: labelOf(key), color: colorOf(config.model), dash: dashOf(config.effort) };
+    return { ...config, key, label: describeConfig(config.model, config.effort).label, color: colorOf(config.model), dash: dashOf(config.effort) };
   }),
 );
 
@@ -84,7 +84,7 @@ const ratingsOf = memoLast((every: ReadonlyArray<ModelStats>): ReadonlyMap<strin
 });
 
 /** A same-treatment group is hidden with any of its efforts. */
-const passes = (filter: Filter, config: Pick<ConfigSummary, "model" | "effort">): boolean => !effortParts(config.effort).some((effort) => filter.offEfforts.includes(effort)) && !filter.offModels.includes(baseName(config.model));
+const passes = (filter: Filter, config: Pick<ConfigSummary, "model" | "effort">): boolean => !effortParts(config.effort).some((effort) => filter.offEfforts.includes(effort)) && !filter.offModels.includes(describeModel(config.model).label);
 
 /** Each rated config's place by rating, ties by label so places are distinct; a provisional config or one without a rating has none. */
 export const ranksOf = memoLast((pooled: ReadonlyArray<ModelStats>, ratings: ReadonlyMap<string, Rating>): ReadonlyMap<string, number> => {

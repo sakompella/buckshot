@@ -5,9 +5,6 @@ import type { CurvePoint, EffortRow, Findings, Group } from "./data.ts";
 import { drawing, line, LAYOUTS, pct, pctInterval, points, pointsInterval, px, svgText, tipped } from "./svg.ts";
 import type { Layout } from "./svg.ts";
 
-// Figure 1: how often each group of models shot itself at each chance of a live shell, against the depth-7 search on
-// the same states, with Sonnet 5.5 by effort beside it. P(live) is a linear axis, so the drop at 1/2 reads as a step.
-
 const GROUP_NAMES: Readonly<Record<Group, string>> = { strong: "Strong models", haiku: "Haiku 4.5 and 5.5", luna: "Luna 6" };
 
 const LINE_LABELS: Readonly<Record<Layout, Readonly<Record<Group | "search", string>>>> = {
@@ -15,7 +12,6 @@ const LINE_LABELS: Readonly<Record<Layout, Readonly<Record<Group | "search", str
   narrow: { strong: "Strong", search: "Search", haiku: "Haiku", luna: "Luna" },
 };
 
-/** Where the main panel and the effort panel sit in each layout. */
 const FRAME = {
   wide: { width: 960, height: 400, left: 48, right: 604, top: 44, bottom: 340, panelX: 700, panelRight: 944, panelTop: 44, panelBottom: 340 },
   narrow: { width: 360, height: 580, left: 36, right: 350, top: 40, bottom: 268, panelX: 36, panelRight: 350, panelTop: 372, panelBottom: 540 },
@@ -41,8 +37,7 @@ const searchTip = (point: CurvePoint): string =>
 
 const RADIUS: Readonly<Record<Group | "search", number>> = { strong: 4, search: 3.5, haiku: 3, luna: 2.5 };
 
-/** Labels at the left end of the lines, pushed apart where they would overlap. */
-const spread = (ys: ReadonlyArray<number>, gap: number): ReadonlyArray<number> => {
+const separateLabels = (ys: ReadonlyArray<number>, gap: number): ReadonlyArray<number> => {
   const order = ys.map((y, index) => ({ y, index })).toSorted((left, right) => left.y - right.y);
   const placed: Array<number> = [];
 
@@ -81,7 +76,7 @@ const mainPanel = (curve: ReadonlyArray<CurvePoint>, layout: Layout): string => 
     ...(strong[0] === undefined ? [] : [["search", y.at(strong[0].searchRate)] as const]),
   ];
 
-  const labelYs = spread(labelled.map(([, at]) => at + 4), layout === "wide" ? 15 : 13);
+  const labelYs = separateLabels(labelled.map(([, at]) => at + 4), layout === "wide" ? 15 : 13);
   const labelX = x.at(pValues[0]?.[0] ?? 0.25) - 9;
   const half = x.at(0.5);
 
@@ -105,7 +100,6 @@ const mainPanel = (curve: ReadonlyArray<CurvePoint>, layout: Layout): string => 
 const effortTip = (row: EffortRow): string =>
   `Sonnet 5.5 \u00b7 ${row.effort} \u00b7 shot itself on ${pct(row.modelRate)} of ${row.n} plain shots below 50% live \u00b7 depth-7 search ${pct(row.searchRate)} \u00b7 gap ${points(row.gap)} ${pointsInterval(row.gapLo, row.gapHi)} points`;
 
-/** Sonnet 5.5's self-shot rate below 50% live at each effort, against the search on the same shots. */
 const effortPanel = (rows: ReadonlyArray<EffortRow>, layout: Layout): string => {
   const frame = FRAME[layout];
   const { panelX, panelRight, panelTop, panelBottom } = frame;
@@ -139,6 +133,5 @@ const effortPanel = (rows: ReadonlyArray<EffortRow>, layout: Layout): string => 
 const label = (findings: Findings): string =>
   `Chart. Below 50% live, strong models shoot themselves on ${pct(findings.headline.strongModelRate, 0)} of plain shots; the depth-7 search prefers it on ${pct(findings.headline.strongSearchRate, 0)}.`;
 
-/** Figure 1 in both layouts. */
 export const selfShotFigure = (findings: Findings): string =>
   LAYOUTS.map((layout) => drawing(layout, FRAME[layout].width, FRAME[layout].height, label(findings), mainPanel(findings.curve, layout) + effortPanel(findings.sonnetEffort, layout))).join("");

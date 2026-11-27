@@ -1,6 +1,8 @@
 import { Redacted, Result, Schema } from "effect";
 
 import { AgentId, EngineSeat, THINKING_LEVELS } from "./agent.ts";
+import { BOTS, engineSeat } from "./config-catalogue.ts";
+import type { Bot } from "./config-catalogue.ts";
 import type { PriceTable } from "./cost.ts";
 import { DELIVERIES } from "./runlog.ts";
 
@@ -8,8 +10,6 @@ import { DELIVERIES } from "./runlog.ts";
 // to start one match as a child process. Everything here is pure. Reading and
 // writing the tournament directory is in tournament-dir.ts, and the statistics
 // are in tournament-stats.ts.
-
-export const BOTS = ["DoN", "Story"] as const;
 
 const EntrantName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]*$/));
 
@@ -216,7 +216,7 @@ const blockOf = ({ config }: Tournament, pairing: Pairing, pairingIndex: number,
       return letter === undefined ? [] : [[letter, name]];
     }
 
-    return "bot" in entrant ? [[entrant.bot, name]] : [[`Engine/${entrant.engine.depth}/${entrant.engine.budget}${entrant.engine.reload === undefined ? "" : "/sampled"}` as const, name]];
+    return "bot" in entrant ? [[entrant.bot, name]] : [[engineSeat({ depth: entrant.engine.depth, budget: entrant.engine.budget, sampled: entrant.engine.reload !== undefined }), name]];
   });
 
   return permutations(seated).map((table, index) => ({
@@ -243,7 +243,7 @@ export const scheduleOf = (tournament: Tournament): ReadonlyArray<ScheduledMatch
 export type Env = Readonly<Record<string, string | undefined>>;
 
 /** Which bot the entrant of that name is, if it is one. */
-export const botEntrant = (config: TournamentConfig, name: string): (typeof BOTS)[number] | undefined => {
+export const botEntrant = (config: TournamentConfig, name: string): Bot | undefined => {
   const entrant = config.entrants[name];
 
   return entrant !== undefined && "bot" in entrant ? entrant.bot : undefined;

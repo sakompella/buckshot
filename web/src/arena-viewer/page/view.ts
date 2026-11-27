@@ -3,10 +3,9 @@ import { AsyncData } from "foldkit";
 import { createLazy } from "foldkit/html";
 import type { Document, Html, HtmlBuilder } from "foldkit/html";
 
-import { EFFORTS, effortName } from "../../arena/model-names.ts";
-import { effortParts } from "../../arena/same-treatment.ts";
+import { describeModel, EFFORTS, effortName, effortParts, splitKey } from "../../arena/config-catalogue.ts";
 import { aboutView, footerView, howView, leadFinding, summaryView } from "./about.ts";
-import { baseName, baseOrder, colorOf, fmtCount, fmtThousandsPlus, isFixedPlayer, splitKey, sumOf, unique } from "./data.ts";
+import { baseOrder, colorOf, fmtCount, fmtThousandsPlus, sumOf, unique } from "./data.ts";
 import { tipView } from "./charts.ts";
 import { certainTableView, certainView } from "./certain.ts";
 import type { CertainLinks } from "./certain.ts";
@@ -56,7 +55,7 @@ const keptOf = (every: ReadonlyArray<string>, off: ReadonlyArray<string>, noun: 
 const filtersView = (h: H, derived: Derived, filter: Model["filter"], isOpen: boolean): Html => {
   const seats = derived.everyPooled;
   const models = unique(seats.map(({ model }) => model)).toSorted((left, right) => baseOrder(left) - baseOrder(right));
-  const names = unique(models.map((model) => baseName(model)));
+  const names = unique(models.map((model) => describeModel(model).label));
   const efforts = EFFORTS.filter((effort) => seats.some((seat) => effortParts(seat.effort).includes(effort)));
   const summary = [keptOf(names, filter.offModels, "models"), keptOf(efforts.map(effortName), filter.offEfforts.map(effortName), "efforts")].join(" · ");
 
@@ -68,7 +67,7 @@ const filtersView = (h: H, derived: Derived, filter: Model["filter"], isOpen: bo
       h.span(
         [h.Class("chips")],
         names.map((name) => {
-          const model = models.find((candidate) => baseName(candidate) === name) ?? name;
+          const model = models.find((candidate) => describeModel(candidate).label === name) ?? name;
 
           return h.button(
             [h.Type("button"), h.Class(`chip ${filter.offModels.includes(name) ? "" : "on"}`), h.AriaPressed(String(!filter.offModels.includes(name))), h.OnClick(Message.ToggledModel({ name }))],
@@ -86,7 +85,7 @@ const filtersView = (h: H, derived: Derived, filter: Model["filter"], isOpen: bo
 };
 
 const heroView = (h: H, derived: Derived): Html => {
-  const modelMatches = sumOf(derived.pairs.filter(({ first, second }) => !isFixedPlayer(splitKey(first)[0]) || !isFixedPlayer(splitKey(second)[0])).map((pair) => pair.scored));
+  const modelMatches = sumOf(derived.pairs.filter(({ first, second }) => describeModel(splitKey(first)[0]).kind === "model" || describeModel(splitKey(second)[0]).kind === "model").map((pair) => pair.scored));
   const stat = (label: string, value: string) => [h.dt([], [label]), h.dd([], [value])];
   const finding = leadFinding(derived);
 
