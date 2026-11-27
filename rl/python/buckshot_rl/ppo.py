@@ -9,6 +9,11 @@
   `--opponent-pool-size K > 0`, environment `i` trains seat `i % seats` only;
   the other seats play frozen snapshots of the policy from a pool of the last
   `K`, one per environment, drawn again every rollout.
+
+`--init-checkpoint path.pt` starts from saved weights (a `buckshot_rl.sft`
+or an earlier PPO checkpoint) instead of a fresh policy. The checkpoint's
+shape wins: its `hidden` and `asymmetric` replace `--hidden` and
+`--asymmetric`, and the saved config records them.
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ import argparse
 import copy
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -25,7 +30,7 @@ import torch
 from torch import nn
 
 from ._native import MAX_SEATS
-from .policy import BuckshotPolicy, save_checkpoint
+from .policy import BuckshotPolicy, load_checkpoint, save_checkpoint
 from .rollout import RolloutRecorder
 from .vec_env import BuckshotVecEnv
 
@@ -61,6 +66,8 @@ class PPOConfig:
     eval_every: int = 10
     eval_episodes: int = 512
     checkpoint_out: str | None = None
+    # Weights to start from; their shape overrides `hidden` and `asymmetric`.
+    init_checkpoint: str | None = None
     seed: int = 0
     device: str = "auto"
 
@@ -166,8 +173,19 @@ def ppo_update(
     return {name: total / max(count, 1) for name, total in totals.items()}
 
 
+def initial_policy(config: PPOConfig, device: torch.device, log: bool = True) -> tuple[BuckshotPolicy, PPOConfig]:
+    """A fresh policy, or the one at `config.init_checkpoint` with `config` taking its shape."""
+    if not config.init_checkpoint:
+        return BuckshotPolicy(config.hidden, config.asymmetric).to(device), config
+    policy, _ = load_checkpoint(config.init_checkpoint, device)
+    shape = {"hidden": policy.hidden, "asymmetric": policy.asymmetric}
+    if log and shape != {"hidden": config.hidden, "asymmetric": config.asymmetric}:
+        print(f"{config.init_checkpoint}: using its shape {shape} over hidden={config.hidden} asymmetric={config.asymmetric}", flush=True)
+    return policy, replace(config, **shape)
+
+
 def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list[dict[str, Any]]]:
-    """Trains a fresh policy; returns it and one stats dict per update."""
+    """Trains a policy, fresh or from `config.init_checkpoint`; returns it and one stats dict per update."""
     if config.mode not in MODES:
         raise ValueError(f"mode {config.mode!r} is not one of {MODES}")
     pool_size = config.opponent_pool_size if config.mode == "self-play" else 0
@@ -188,7 +206,7 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
         num_threads=config.num_threads,
     )
     env.reset()
-    policy = BuckshotPolicy(config.hidden, config.asymmetric).to(device)
+    policy, config = initial_policy(config, device, log)
     optimizer = torch.optim.Adam(policy.parameters(), lr=config.lr, eps=1e-5)
     recorder = RolloutRecorder(config.num_envs, config.num_steps)
     pool: deque[BuckshotPolicy] = deque([frozen_copy(policy)], maxlen=pool_size) if pool_size else deque()
@@ -277,7 +295,7 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
         flag = "--" + name.replace("_", "-")
         if name in {"mode", "seats", "rounds", "reward_mode", "asymmetric", "device"}:
             continue
-        kind = str if name == "checkpoint_out" else type(value)
+        kind = str if name in {"checkpoint_out", "init_checkpoint"} else type(value)
         parser.add_argument(flag, type=kind, default=value)
     return PPOConfig(**vars(parser.parse_args(argv)))
 

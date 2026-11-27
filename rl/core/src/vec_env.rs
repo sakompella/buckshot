@@ -116,6 +116,10 @@ pub enum EnvError {
     Stuck(usize),
     #[error("env {0}: an answer's notes overflowed (an unreachable rules state); reset the vector")]
     NotesOverflowed(usize),
+    /// The search could not read or analyse a position of a real match: a
+    /// bug in the position encoding, never a property of the position.
+    #[error("search: {0}")]
+    Search(String),
 }
 
 /// The caller's buffers for one step of every environment, row-major by

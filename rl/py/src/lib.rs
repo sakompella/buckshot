@@ -1,13 +1,18 @@
 //! The Python module `buckshot_rl._native`: [`buckshot_env::VecEnv`] over
 //! NumPy buffers the caller allocates once. Every call checks each buffer's
 //! dtype, shape and C order, then fills it in place with the GIL released.
+//! [`generate_sft_dataset`] returns the search-labelled decisions of
+//! [`buckshot_env::sft`] as new arrays.
 
-use buckshot_env::{ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, VecEnv};
+use buckshot_env::{
+    ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, SftConfig, VecEnv,
+};
 use numpy::{
     PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1, PyReadwriteArray2, PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 fn value_error(error: &EnvError) -> PyErr {
     PyValueError::new_err(error.to_string())
@@ -203,6 +208,64 @@ impl NativeVecEnv {
     }
 }
 
+/// `num_samples` decisions labelled by the minimax search, generated with
+/// the GIL released (see `buckshot_env::sft`): a dict of `obs` float32
+/// `(n, OBS_DIM)`, `action_masks` uint8 `(n, NUM_ACTIONS)`, `priv_obs`
+/// float32 `(n, PRIV_OBS_DIM)`, `best_actions` int64 `(n,)`, `move_scores`
+/// float32 `(n, NUM_ACTIONS)` (`-1` off the menu) and `best_values` float32
+/// `(n,)`. Raises `ValueError` for a config out of range.
+#[pyfunction]
+#[pyo3(signature = (
+    num_samples,
+    seats = 2,
+    depth = 5,
+    budget = 50_000,
+    reload_samples = 0,
+    pruning = false,
+    expert_play_prob = 0.5,
+    skip_forced = true,
+    seed = 0,
+    num_threads = 0,
+))]
+#[expect(clippy::too_many_arguments, reason = "one keyword per SftConfig field")]
+fn generate_sft_dataset(
+    py: Python<'_>,
+    num_samples: usize,
+    seats: u8,
+    depth: u32,
+    budget: u64,
+    reload_samples: u32,
+    pruning: bool,
+    expert_play_prob: f32,
+    skip_forced: bool,
+    seed: u64,
+    num_threads: usize,
+) -> PyResult<Bound<'_, PyDict>> {
+    let config = SftConfig {
+        seats,
+        depth,
+        budget,
+        reload_samples,
+        pruning,
+        expert_play_prob,
+        skip_forced,
+        seed,
+        num_threads,
+    };
+    let data = py
+        .detach(|| buckshot_env::generate_sft_dataset(num_samples, config))
+        .map_err(|error| value_error(&error))?;
+    let n = data.len;
+    let dict = PyDict::new(py);
+    dict.set_item("obs", PyArray1::from_vec(py, data.obs).reshape([n, OBS_DIM])?)?;
+    dict.set_item("action_masks", PyArray1::from_vec(py, data.action_masks).reshape([n, NUM_ACTIONS])?)?;
+    dict.set_item("priv_obs", PyArray1::from_vec(py, data.priv_obs).reshape([n, PRIV_OBS_DIM])?)?;
+    dict.set_item("best_actions", PyArray1::from_vec(py, data.best_actions))?;
+    dict.set_item("move_scores", PyArray1::from_vec(py, data.move_scores).reshape([n, NUM_ACTIONS])?)?;
+    dict.set_item("best_values", PyArray1::from_vec(py, data.best_values))?;
+    Ok(dict)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OBS_DIM", OBS_DIM)?;
@@ -211,5 +274,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_SEATS", MAX_SEATS)?;
     m.add("ACTION_NAMES", ACTION_NAMES.to_vec())?;
     m.add_class::<NativeVecEnv>()?;
+    m.add_function(wrap_pyfunction!(generate_sft_dataset, m)?)?;
     Ok(())
 }

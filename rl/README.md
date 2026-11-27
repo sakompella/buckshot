@@ -5,18 +5,21 @@ A vectorized environment over the Rust rules (`sim/rust/rules`, the
 place. Bend stays the source of truth for the rules (see `AGENTS.md`); this
 directory only plays them.
 
-It is its own Cargo workspace, not a member of `sim/rust`: the rules
-workspace keeps its lints (`unsafe_code` and `float_arithmetic` forbidden),
-its pre-commit hooks and its vendored lockfile, and none of them cover `rl/`.
+It is its own Cargo workspace, not a member of `sim/rust`; it depends on
+`buckshot-rules` and, for the search-labelled dataset, `buckshot-search` by
+path. The rules workspace keeps its lints (`unsafe_code` and
+`float_arithmetic` forbidden), its pre-commit hooks and its vendored
+lockfile, and none of them cover `rl/`.
 
 | path | what |
 |------|------|
-| `core/` | `buckshot-env`: safe Rust (`#![forbid(unsafe_code)]`). Actions, observations, rewards and the vector. |
+| `core/` | `buckshot-env`: safe Rust (`#![forbid(unsafe_code)]`). Actions, observations, rewards, the vector and the search-labelled dataset (`sft.rs`). |
 | `py/` | `buckshot-env-py`: the PyO3 module `buckshot_rl._native` (a cdylib). |
 | `python/buckshot_rl/` | `BuckshotVecEnv`, the Python wrapper, and its tests. |
 | `python/buckshot_rl/policy.py` | `BuckshotPolicy`: masked actor, asymmetric critic, checkpoints (PyTorch). |
 | `python/buckshot_rl/rollout.py` | `RolloutRecorder`: per-seat transitions and GAE for self-play (NumPy). |
 | `python/buckshot_rl/ppo.py` | Masked PPO trainer and `evaluate_vs_random` (`python -m buckshot_rl.ppo`). |
+| `python/buckshot_rl/sft.py` | Supervised fine-tuning on search-labelled decisions and `evaluate_regret` (`python -m buckshot_rl.sft`). |
 | `python/buckshot_rl/puffer.py` | `BuckshotPufferEnv` and `train_puffer` over PufferLib 3 (`python -m buckshot_rl.puffer`). |
 | `build.sh` | Builds `py/` in release and copies it to `python/buckshot_rl/_native.so`. |
 | `bench.py` | Steps per second under random legal actions. |
@@ -45,9 +48,10 @@ loads on every CPython from 3.11 up: the `_native.so` that `build.sh` makes
 with the dev shell's 3.14 also imports on 3.12, and a wheel is tagged
 `cp311-abi3`.
 
-`import buckshot_rl` needs only NumPy. `BuckshotPolicy`, `train_ppo`,
-`PPOConfig`, `evaluate_vs_random`, `load_checkpoint` and `save_checkpoint`
-load PyTorch on first use, and `BuckshotPufferEnv` and `train_puffer`
+`import buckshot_rl` needs only NumPy, and so does `generate_sft_dataset`.
+`BuckshotPolicy`, `train_ppo`, `PPOConfig`, `evaluate_vs_random`,
+`train_sft`, `SFTConfig`, `evaluate_regret`, `load_checkpoint` and
+`save_checkpoint` load PyTorch on first use, and `BuckshotPufferEnv` and `train_puffer`
 PufferLib as well. The dev shell has neither, so their tests skip there; to
 run them, use a virtual environment:
 
@@ -180,6 +184,61 @@ against frozen snapshots: the pool keeps the last `K` (a copy every
 environment draws one per rollout for its other seats. `K = 0` is symmetric
 self-play, where every seat learns.
 
+### Supervised fine-tuning from the search
+
+`generate_sft_dataset` (Rust, `core/src/sft.rs`) plays default three-round
+matches and, at every decision, runs the `bounded-v1` minimax player of
+`sim/rust/search` (`buckshot-search`) on the acting seat's information set.
+It writes the seat's board and its own log as the search's position line
+(`encode_position_line`, the format of `web/src/analysis/native-input.ts`)
+and reads it back with `InfoSet::parse`, the search's only way in
+(ADR-0052), so the labels never see the gun's order or another seat's
+secrets. Each row holds `obs`, `action_masks` and `priv_obs` as the vector
+writes them, the search's best action (`best_actions`), every action's score
+(`move_scores`: the round win chance it leaves the mover, in `[0, 1]`, and
+`-1` off the menu) and the best score (`best_values`). Unpruned (the
+default) every legal move's score is exact. With `expert_play_prob` the
+match goes on with the search's move, otherwise with a uniformly random
+legal one, so the rows cover positions both kinds of play reach. Match `i`
+draws from stream `i` of the seed, so a dataset depends on its arguments,
+not on `num_threads`.
+
+`python -m buckshot_rl.sft` trains a fresh `BuckshotPolicy` on such rows:
+cross-entropy on the best action (`--loss ce`) or KL divergence to a softmax
+over the legal moves' scores (`--loss kl`, `--soft-temp`), and with
+`--vf-coef` a critic regressing the best score as the centered reward
+`(n * value - 1) / (n - 1)`. The last `--val-frac` of the rows are held out.
+Each epoch prints the validation top-1 agreement with the search, the mean
+regret in points of round win chance and the blunder share (15 points or
+more, see `CONTEXT.md`); the epoch with the lowest validation regret is kept,
+played against random seats and saved. `--save-data` and `--load-data` keep
+a dataset as `.npz`. `python -m buckshot_rl.ppo --init-checkpoint` then
+continues from those weights; the checkpoint's `hidden` and `asymmetric`
+replace the flags.
+
+```bash
+python -m buckshot_rl.sft --seats 2 --samples 20000 --depth 5 --budget 50000 --epochs 25 \
+    --save-data sft-2.npz --checkpoint-out sft.pt --device auto
+python -m buckshot_rl.ppo --mode self-play --seats 2 --rounds 3 --init-checkpoint sft.pt \
+    --num-envs 1024 --num-steps 64 --total-timesteps 20000000 --opponent-pool-size 8 --checkpoint-out ppo.pt
+```
+
+With `--samples 4000 --depth 4 --budget 20000 --epochs 25` on 12 CPU
+threads, generation runs at about 2,000 rows per second and the policy
+agrees with the search on 63% of validation decisions, with a mean regret of
+1.2 points, 1.5% blunders and a 99% win rate against random seats (an
+untrained policy: 35%, 12.9 points, 30% blunders).
+
+From Python:
+
+```python
+from buckshot_rl import generate_sft_dataset
+from buckshot_rl.sft import SFTConfig, evaluate_regret, train_sft
+
+data = generate_sft_dataset(20000, seats=2, depth=5, budget=50_000, seed=0)
+policy, history, summary = train_sft(SFTConfig(seats=2, epochs=25, checkpoint_out="sft.pt"), data)
+```
+
 ### PufferLib
 
 `BuckshotPufferEnv` is a native `pufferlib.PufferEnv` (PufferLib 3.0.0). Each
@@ -216,7 +275,8 @@ checkpoints under `--data-dir` (default `experiments/`).
 ### Google Colab
 
 The wheel builds from a clone of the whole repository (`rl/` compiles
-against `sim/rust/rules`), with Rust from rustup. Pick a GPU runtime, then:
+against `sim/rust/rules` and `sim/rust/search`; the search's SQLite
+dependency compiles its bundled C source), with Rust from rustup. Pick a GPU runtime, then:
 
 ```python
 !curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -230,6 +290,21 @@ os.environ["PATH"] += ":/root/.cargo/bin"
 ```
 
 `--num-threads 0` steps the environments on every core. Colab ships PyTorch,
-so `[train]` only adds what is missing. From Python, the same run is
+so `[train]` only adds what is missing.
+
+To warm-start PPO from the search, train the policy by supervised
+fine-tuning first. Generating the dataset runs on the CPU cores
+(`--num-threads 0`); training then uses the GPU:
+
+```python
+!python -m buckshot_rl.sft --device cuda --seats 2 --samples 50000 --depth 5 --budget 50000 \
+    --epochs 25 --save-data /content/sft-2.npz --checkpoint-out /content/sft.pt
+!python -m buckshot_rl.ppo --device cuda --mode self-play --seats 2 --rounds 3 \
+    --init-checkpoint /content/sft.pt --num-envs 2048 --num-steps 64 --total-timesteps 50000000 \
+    --num-threads 0 --opponent-pool-size 8 --checkpoint-out /content/ckpt.pt
+```
+
+A rerun with other training flags can reuse the rows with
+`--load-data /content/sft-2.npz` instead of generating them again. From Python, the same run is
 `train_ppo(PPOConfig(...))`, and `evaluate_vs_random(policy, ...)` scores a
 loaded checkpoint.
