@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import os
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -50,6 +52,7 @@ class PPOConfig:
     # Environment steps: every decision of every seat, opponents' included.
     total_timesteps: int = 2_000_000
     lr: float = 2.5e-4
+    anneal_lr: bool = False
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_coef: float = 0.2
@@ -62,6 +65,8 @@ class PPOConfig:
     opponent_pool_size: int = 0
     # Updates between snapshots added to the opponent pool.
     opponent_pool_every: int = 10
+    # Draw K distinct pool opponents per rollout (`0` = all eligible every rollout).
+    opponent_active_per_rollout: int = 0
     # Pin the initial policy permanently in self-play pools alongside extra anchors.
     pin_init_opponent: bool = True
     anchor_checkpoints: tuple[str, ...] = ()
@@ -69,9 +74,11 @@ class PPOConfig:
     opponent_greedy_frac: float = 0.5
     # Initial updates with the actor frozen so the critic warms up before policy steps.
     critic_warmup_updates: int = 0
-    # Updates between evaluations against random seats; 0 for none.
+    # Updates between evaluations against random seats / regret set; 0 for none.
     eval_every: int = 10
     eval_episodes: int = 512
+    eval_regret_data: str | None = None
+    checkpoint_every: int = 0
     checkpoint_out: str | None = None
     # Weights to start from; their shape overrides `hidden` and `asymmetric`.
     init_checkpoint: str | None = None
@@ -93,6 +100,15 @@ def frozen_copy(policy: BuckshotPolicy) -> BuckshotPolicy:
     snapshot = copy.deepcopy(policy).eval()
     snapshot.requires_grad_(False)
     return snapshot
+
+
+def atomic_save(path: str | Path, policy: BuckshotPolicy, **extra: Any) -> None:
+    """Writes checkpoint atomically via a temporary sibling file."""
+    dst = Path(path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+    save_checkpoint(tmp, policy, **extra)
+    os.replace(tmp, dst)
 
 
 @torch.no_grad()
@@ -214,8 +230,14 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
         raise ValueError(f"mode {config.mode!r} is not one of {MODES}")
     if not (0.0 <= config.opponent_greedy_frac <= 1.0):
         raise ValueError(f"opponent_greedy_frac must be in 0..=1, not {config.opponent_greedy_frac}")
+    if config.opponent_active_per_rollout < 0:
+        raise ValueError(f"opponent_active_per_rollout must be non-negative, not {config.opponent_active_per_rollout}")
     if config.critic_warmup_updates < 0:
         raise ValueError(f"critic_warmup_updates must be non-negative, not {config.critic_warmup_updates}")
+    if config.checkpoint_every < 0:
+        raise ValueError(f"checkpoint_every must be non-negative, not {config.checkpoint_every}")
+    if config.eval_episodes < 0:
+        raise ValueError(f"eval_episodes must be non-negative, not {config.eval_episodes}")
     if config.mode == "vs-random" and (config.opponent_pool_size > 0 or config.anchor_checkpoints):
         raise ValueError("--opponent-pool-size and --anchor-checkpoint need --mode self-play")
     use_pool = config.mode == "self-play" and (config.opponent_pool_size > 0 or bool(config.anchor_checkpoints))
@@ -237,6 +259,12 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
     policy, config = initial_policy(config, device, log)
     optimizer = torch.optim.Adam(policy.parameters(), lr=config.lr, eps=1e-5)
     recorder = RolloutRecorder(config.num_envs, config.num_steps)
+    eval_regret_tensors: dict[str, torch.Tensor] | None = None
+    if config.eval_regret_data:
+        from .sft import DATA_KEYS, to_tensors
+
+        with np.load(config.eval_regret_data) as saved:
+            eval_regret_tensors = to_tensors({key: saved[key] for key in DATA_KEYS}, device)
     anchors: list[BuckshotPolicy] = []
     snapshots: deque[BuckshotPolicy] = deque(maxlen=config.opponent_pool_size) if config.opponent_pool_size > 0 else deque()
     if use_pool:
@@ -258,8 +286,17 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
     history: list[dict[str, Any]] = []
     started = time.perf_counter()
     for update in range(1, updates + 1):
+        if config.anneal_lr:
+            frac = max(0.05, 1.0 - (update - 1) / updates)
+            for group in optimizer.param_groups:
+                group["lr"] = config.lr * frac
         recorder.begin()
-        opponents_pool = [*anchors, *snapshots] if use_pool else []
+        full_pool = [*anchors, *snapshots] if use_pool else []
+        if full_pool and 0 < config.opponent_active_per_rollout < len(full_pool):
+            pick = rng.choice(len(full_pool), size=config.opponent_active_per_rollout, replace=False)
+            opponents_pool = [full_pool[int(i)] for i in pick]
+        else:
+            opponents_pool = full_pool
         opponents = rng.integers(len(opponents_pool), size=config.num_envs) if opponents_pool else None
         opponent_greedy = rng.random(config.num_envs) < config.opponent_greedy_frac if opponents_pool else None
         episode_returns: list[float] = []
@@ -297,6 +334,8 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
 
         batch = recorder.batch(config.gamma, config.gae_lambda)
         stats: dict[str, Any] = {"update": update, "env_steps": update * per_update, "transitions": len(batch["actions"])}
+        if config.anneal_lr:
+            stats["lr"] = float(optimizer.param_groups[0]["lr"])
         stats |= ppo_update(policy, optimizer, batch, config, device, actor_frozen=update <= config.critic_warmup_updates)
         stats["sps"] = stats["env_steps"] / (time.perf_counter() - started)
         if episode_returns:
@@ -304,17 +343,27 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
         if use_pool and config.opponent_pool_size > 0 and update % config.opponent_pool_every == 0:
             snapshots.append(frozen_copy(policy))
         if config.eval_every and (update % config.eval_every == 0 or update == updates):
-            result = evaluate_vs_random(
-                policy,
-                seats=config.seats,
-                rounds=config.rounds,
-                reward_mode=config.reward_mode,
-                episodes=config.eval_episodes,
-                device=device,
-            )
-            stats |= {f"eval_{name}": value for name, value in result.items()}
+            if config.eval_episodes > 0:
+                result = evaluate_vs_random(
+                    policy,
+                    seats=config.seats,
+                    rounds=config.rounds,
+                    reward_mode=config.reward_mode,
+                    episodes=config.eval_episodes,
+                    device=device,
+                )
+                stats |= {f"eval_{name}": value for name, value in result.items()}
+            if eval_regret_tensors is not None:
+                from .sft import evaluate_regret
+
+                regret = evaluate_regret(policy, eval_regret_tensors, device)
+                stats |= {f"regret_{name}": value for name, value in regret.items()}
             if config.checkpoint_out:
-                save_checkpoint(config.checkpoint_out, policy, config=asdict(config), update=update)
+                atomic_save(config.checkpoint_out, policy, config=asdict(config), update=update, env_steps=stats["env_steps"])
+        if config.checkpoint_out and config.checkpoint_every and (update % config.checkpoint_every == 0 or update == updates):
+            dst = Path(config.checkpoint_out)
+            milestone = dst.with_name(f"{dst.stem}_u{update:04d}{dst.suffix}")
+            atomic_save(milestone, policy, config=asdict(config), update=update, env_steps=stats["env_steps"])
         history.append(stats)
         if log:
             print(
@@ -322,7 +371,7 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[BuckshotPolicy, list
                 flush=True,
             )
     if config.checkpoint_out:
-        save_checkpoint(config.checkpoint_out, policy, config=asdict(config), update=updates)
+        atomic_save(config.checkpoint_out, policy, config=asdict(config), update=updates, env_steps=updates * per_update)
     return policy, history
 
 
@@ -334,14 +383,25 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=defaults.rounds)
     parser.add_argument("--reward-mode", choices=("round_win", "match_win", "pot_share"), default=defaults.reward_mode)
     parser.add_argument("--asymmetric", action=argparse.BooleanOptionalAction, default=defaults.asymmetric)
+    parser.add_argument("--anneal-lr", action=argparse.BooleanOptionalAction, default=defaults.anneal_lr)
     parser.add_argument("--pin-init-opponent", action=argparse.BooleanOptionalAction, default=defaults.pin_init_opponent)
     parser.add_argument("--anchor-checkpoint", action="append", dest="anchor_checkpoints", default=[])
     parser.add_argument("--device", default=defaults.device, help="auto, cpu, cuda or any torch device")
     for name, value in asdict(defaults).items():
         flag = "--" + name.replace("_", "-")
-        if name in {"mode", "seats", "rounds", "reward_mode", "asymmetric", "pin_init_opponent", "anchor_checkpoints", "device"}:
+        if name in {
+            "mode",
+            "seats",
+            "rounds",
+            "reward_mode",
+            "asymmetric",
+            "anneal_lr",
+            "pin_init_opponent",
+            "anchor_checkpoints",
+            "device",
+        }:
             continue
-        kind = str if name in {"checkpoint_out", "init_checkpoint"} else type(value)
+        kind = str if name in {"checkpoint_out", "init_checkpoint", "eval_regret_data"} else type(value)
         parser.add_argument(flag, type=kind, default=value)
     parsed = vars(parser.parse_args(argv))
     parsed["anchor_checkpoints"] = tuple(parsed["anchor_checkpoints"])

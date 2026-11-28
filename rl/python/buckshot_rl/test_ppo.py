@@ -202,9 +202,58 @@ class Training(unittest.TestCase):
             PPOConfig(mode="vs-random", anchor_checkpoints=("a.pt",)),
             PPOConfig(mode="self-play", opponent_greedy_frac=1.5),
             PPOConfig(mode="self-play", critic_warmup_updates=-1),
+            PPOConfig(mode="self-play", opponent_active_per_rollout=-1),
+            PPOConfig(mode="self-play", checkpoint_every=-1),
+            PPOConfig(mode="self-play", eval_episodes=-1),
         ):
             with self.assertRaises(ValueError):
                 train_ppo(bad, log=False)
+
+    def test_anneal_lr_active_subset_milestones_and_regret_eval(self) -> None:
+        from buckshot_rl import generate_sft_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            regret_path = os.path.join(tmp, "regret.npz")
+            ckpt_path = os.path.join(tmp, "run.pt")
+            data = generate_sft_dataset(24, seats=2, depth=2, budget=1_000, num_threads=1)
+            np.savez_compressed(regret_path, **data)
+
+            config = PPOConfig(
+                mode="self-play",
+                seats=2,
+                rounds=1,
+                num_envs=8,
+                num_steps=16,
+                total_timesteps=8 * 16 * 3,
+                hidden=32,
+                anneal_lr=True,
+                opponent_pool_size=4,
+                opponent_pool_every=1,
+                opponent_active_per_rollout=1,
+                eval_every=2,
+                eval_episodes=0,
+                eval_regret_data=regret_path,
+                checkpoint_every=2,
+                checkpoint_out=ckpt_path,
+            )
+            policy, history = train_ppo(config, log=False)
+            self.assertEqual(len(history), 3)
+            self.assertGreater(history[0]["lr"], history[-1]["lr"])
+            self.assertNotIn("eval_win_rate", history[1])
+            self.assertIn("regret_mean_regret_pp", history[1])
+            self.assertIn("regret_mean_regret_pp", history[2])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "run_u0002.pt")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "run_u0003.pt")))
+            loaded, meta = load_checkpoint(os.path.join(tmp, "run_u0002.pt"))
+            self.assertEqual((meta["update"], meta["env_steps"]), (2, 8 * 16 * 2))
+            obs, masks, _ = random_batch(4)
+            self.assertTrue(torch.isfinite(loaded.logits(obs, masks)).all())
+            parsed = parse_args(["--anneal-lr", "--eval-regret-data", regret_path, "--checkpoint-every", "5"])
+            self.assertTrue(parsed.anneal_lr)
+            self.assertEqual(parsed.eval_regret_data, regret_path)
+            self.assertEqual(parsed.checkpoint_every, 5)
+            final_loaded, _ = load_checkpoint(ckpt_path)
+            torch.testing.assert_close(final_loaded.logits(obs, masks), policy.logits(obs, masks))
 
 
 @unittest.skipUnless(HAVE_PUFFER, "needs torch and pufferlib")
