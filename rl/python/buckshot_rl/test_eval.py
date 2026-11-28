@@ -127,6 +127,20 @@ class EvalVsSearch(unittest.TestCase):
         with self.assertRaises(ValueError):
             implied_elo(0.5, seats=1)
 
+    def test_sampled_eval_extreme_temperatures(self) -> None:
+        torch.manual_seed(0)
+        policy = BuckshotPolicy(hidden=16)
+        for temp in (1e-9, 1e9):
+            res = evaluate_vs_search(
+                policy, num_blocks=1, depth=2, budget=2_000, reload_samples=0, greedy=False, temperature=temp, seed=5, num_threads=1
+            )
+            self.assertEqual(res["matches"], 2)
+        for bad_temp in (0.0, -1.0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                evaluate_vs_search(
+                    policy, num_blocks=1, depth=2, budget=2_000, reload_samples=0, greedy=False, temperature=bad_temp, seed=5, num_threads=1
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

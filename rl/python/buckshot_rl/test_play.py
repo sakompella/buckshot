@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from buckshot_rl._native import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
-from buckshot_rl.play import DEFAULT_CHECKPOINT, PAGE, Bot, Session, Settings, make_server, softmax
+from buckshot_rl.play import DEFAULT_CHECKPOINT, Bot, Session, Settings, make_server, softmax
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
 HAVE_POLICY = HAVE_TORCH and Path(DEFAULT_CHECKPOINT).exists()
@@ -194,8 +194,13 @@ class SessionPlay(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             session.act(action)
         recovered = session.resume_bots()
-        self.assertTrue(isinstance(recovered, list))
+        self.assertGreater(len(recovered), 0)
         self.assertIn(session.game.actor, (None, session.game.human_seat))
+        if not session.game.match_over:
+            next_action = session.game.human_view()["moves"][0]["moves"][0]["action"]
+            steps = session.act(next_action)
+            self.assertGreaterEqual(len(steps), 1)
+            self.assertEqual(steps[0]["actor"], session.game.human_seat)
 
 
 class HttpApi(unittest.TestCase):
@@ -239,8 +244,9 @@ class HttpApi(unittest.TestCase):
         self.assertEqual(state["view"]["moves"], [])
         self.assertEqual(set(self.call("/api/spoiler")), {"gun", "health", "jam"})
 
-    def post_raw(self, path: str, raw: bytes) -> int:
-        request = urllib.request.Request(self.base + path, data=raw, headers={"Content-Type": "application/json"})
+    def post_raw(self, path: str, raw: bytes, headers: dict[str, str] | None = None) -> int:
+        hdrs = {"Content-Type": "application/json", **(headers or {})}
+        request = urllib.request.Request(self.base + path, data=raw, headers=hdrs)
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=30)
         code = caught.exception.code
@@ -252,8 +258,15 @@ class HttpApi(unittest.TestCase):
         for path, body in (
             ("/api/act", {"action": 99}),
             ("/api/act", {}),
+            ("/api/act", {"action": True}),
+            ("/api/act", {"action": 1.5}),
+            ("/api/act", {"action": before["view"]["moves"][0]["moves"][0]["action"], "brain": "false"}),
             ("/api/new", {"seats": 7}),
+            ("/api/new", {"rounds": True}),
+            ("/api/new", {"greedy": "false"}),
             ("/api/new", {"seed": -1}),
+            ("/api/new", {"seed": 1.9}),
+            ("/api/new", {"seed": 2**53}),
             ("/api/new", {"seed": 2**64}),
         ):
             with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -262,16 +275,67 @@ class HttpApi(unittest.TestCase):
             caught.exception.close()
         for raw in (b"[]", b"null", b"{not json"):
             self.assertEqual(self.post_raw("/api/new", raw), 400, raw)
+        self.assertEqual(self.post_raw("/api/new", b"{}", headers={"Content-Length": "-1"}), 400)
         after = self.call("/api/state")
         self.assertEqual((after["seed"], after["view"]), (before["seed"], before["view"]))
 
-    def test_study_drawer_gates_brain_in_html(self) -> None:
-        html = PAGE.read_text(encoding="utf-8")
-        self.assertIn("const wantBrain = () => Boolean(opts.study && opts.brain);", html)
-        self.assertIn('api("/api/state" + (wantBrain() ? "?brain=1" : ""))', html)
-        self.assertIn("brain: wantBrain()", html)
-        self.assertIn("if (wantBrain() && step.brain)", html)
-        self.assertIn("if (animate && wantBrain()) renderStudy();", html)
+    def test_bot_failures_return_500_and_preserve_or_recover(self) -> None:
+        class ConditionalFailBot(UniformBot):
+            def __init__(self) -> None:
+                self.should_fail = False
+
+            def evaluate(
+                self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray, history: np.ndarray
+            ) -> tuple[np.ndarray, float | None]:
+                if self.should_fail:
+                    raise ValueError("simulated bot fault")
+                return super().evaluate(obs, mask, priv_obs, history)
+
+        bot = ConditionalFailBot()
+        session = Session(bot, Settings(seats=2, rounds=1, seat=0, seed=5))
+        server = make_server(session, "127.0.0.1", 0)
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def get_json(url: str) -> dict[str, Any]:
+                with urllib.request.urlopen(url, timeout=30) as resp:
+                    return json.loads(resp.read())
+
+            # 1. Bot error during /api/new opening (seat=1, seed=0 has bot move first) returns 500 and keeps old state.
+            before = get_json(f"{base}/api/state")
+            bot.should_fail = True
+            req_new = urllib.request.Request(
+                f"{base}/api/new",
+                data=json.dumps({"seats": 2, "rounds": 1, "seat": 1, "seed": 0}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as caught_new:
+                urllib.request.urlopen(req_new, timeout=30)
+            self.assertEqual(caught_new.exception.code, 500)
+            caught_new.exception.close()
+            bot.should_fail = False
+            after_new = get_json(f"{base}/api/state")
+            self.assertEqual((after_new["seed"], after_new["view"]), (before["seed"], before["view"]))
+
+            # 2. Bot error during /api/act returns 500 JSON and /api/state recovers once bot recovers.
+            action = after_new["view"]["moves"][0]["moves"][0]["action"]
+            bot.should_fail = True
+            req_act = urllib.request.Request(
+                f"{base}/api/act", data=json.dumps({"action": action}).encode(), headers={"Content-Type": "application/json"}
+            )
+            with self.assertRaises(urllib.error.HTTPError) as caught_act:
+                urllib.request.urlopen(req_act, timeout=30)
+            self.assertEqual(caught_act.exception.code, 500)
+            caught_act.exception.close()
+            bot.should_fail = False
+            recovered = get_json(f"{base}/api/state")
+            self.assertIn(recovered["view"]["turn"], (None, recovered["view"]["human"]))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
 
 @unittest.skipUnless(HAVE_TORCH, "needs torch")

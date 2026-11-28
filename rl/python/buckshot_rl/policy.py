@@ -2,8 +2,8 @@
 the architectures' shared interface and checkpoints.
 
 Every policy has `arch`, `needs_history`, `spec()` (its constructor
-arguments), `logits(obs, action_mask, history=None)`,
-`value(obs, priv_obs=None, history=None)` and
+arguments), `critic_parameters()`, `logits(obs, action_mask, history=None)`,
+`value(obs, priv_obs=None, history=None, *, detach_encoder=False)` and
 `get_action_and_value(obs, action_mask, priv_obs=None, action=None, history=None)`.
 `BuckshotPolicy` (`"mlp"`) ignores `history`; `EntityHistoryPolicy`
 (`"entity_history"`, `transformer.py`) needs it.

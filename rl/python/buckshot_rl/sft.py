@@ -247,6 +247,8 @@ def train_sft(
         raise ValueError("soft_temp must be positive")
     if config.arch not in ARCHS:
         raise ValueError(f"arch {config.arch!r} is not one of {ARCHS}")
+    if config.eval_episodes < 0:
+        raise ValueError(f"eval_episodes must be non-negative, not {config.eval_episodes}")
     device = resolve_device(config.device)
     torch.manual_seed(config.seed)
     generator = torch.Generator().manual_seed(config.seed)
@@ -294,7 +296,7 @@ def train_sft(
     summary: dict[str, Any] = {"best_epoch": best_epoch or config.epochs}
     if val_rows:
         summary |= {f"val_{name}": value for name, value in evaluate_regret(policy, val, device).items()}
-    if config.eval_episodes:
+    if config.eval_episodes > 0:
         result = evaluate_vs_random(policy, seats=config.seats, rounds=3, episodes=config.eval_episodes, device=device)
         summary |= {f"eval_{name}": value for name, value in result.items()}
     if log:

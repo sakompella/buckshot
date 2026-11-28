@@ -151,6 +151,8 @@ def evaluate_vs_random(
     A match is a win when the seat's return is positive: better than an even
     share (a lone winner under `match_win`).
     """
+    if episodes <= 0:
+        raise ValueError(f"episodes must be positive, not {episodes}")
     device = torch.device(device)
     env = BuckshotVecEnv(
         num_envs, seats=seats, rounds=rounds, reward_mode=reward_mode, controlled_seat=0, seed=seed, with_history=policy.needs_history
@@ -200,18 +202,23 @@ def ppo_update(
     history = optional_tensor(device, batch.get("history"))
     hist_lens = None if history is None else (history[..., 0] != 0).sum(dim=1)
     size = len(actions)
-    minibatch = max(1, size // config.num_minibatches)
     totals = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clipfrac": 0.0}
-    count = 0
+    if size == 0:
+        return totals
+    if size > 1:
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+    n_chunks = min(config.num_minibatches, size)
+    samples = 0
     for _ in range(config.update_epochs):
         perm = torch.randperm(size, device=device)
         if hist_lens is not None:
             ordered = perm[torch.argsort(hist_lens[perm], stable=True)]
-            chunks = [ordered[start : start + minibatch] for start in range(0, size, minibatch)]
+            chunks = list(torch.tensor_split(ordered, n_chunks))
             batches = [chunks[i] for i in torch.randperm(len(chunks)).tolist()]
         else:
-            batches = [perm[start : start + minibatch] for start in range(0, size, minibatch)]
+            batches = list(torch.tensor_split(perm, n_chunks))
         for idx in batches:
+            n = len(idx)
             history_idx = None if history is None else history[idx]
             if actor_frozen:
                 values = policy.value(obs[idx], priv_obs[idx] if policy.asymmetric else None, history_idx, detach_encoder=True)
@@ -222,15 +229,13 @@ def ppo_update(
                 nn.utils.clip_grad_norm_(policy.critic_parameters(), config.max_grad_norm)
                 optimizer.step()
                 with torch.no_grad():
-                    totals["value_loss"] += value_loss.item()
-                count += 1
+                    totals["value_loss"] += value_loss.item() * n
+                samples += n
                 continue
             _, logprobs, entropy, values = policy.get_action_and_value(obs[idx], masks[idx], priv_obs[idx], actions[idx], history_idx)
             logratio = logprobs - old_logprobs[idx]
             ratio = logratio.exp()
             adv = advantages[idx]
-            if len(idx) > 1:
-                adv = (adv - adv.mean()) / (adv.std() + 1e-8)
             policy_loss = torch.max(-adv * ratio, -adv * ratio.clamp(1 - config.clip_coef, 1 + config.clip_coef)).mean()
             value_loss = 0.5 * (values - returns[idx]).pow(2).mean()
             entropy_mean = entropy.mean()
@@ -240,13 +245,13 @@ def ppo_update(
             nn.utils.clip_grad_norm_(policy.parameters(), config.max_grad_norm)
             optimizer.step()
             with torch.no_grad():
-                totals["policy_loss"] += policy_loss.item()
-                totals["value_loss"] += value_loss.item()
-                totals["entropy"] += entropy_mean.item()
-                totals["approx_kl"] += ((ratio - 1) - logratio).mean().item()
-                totals["clipfrac"] += ((ratio - 1).abs() > config.clip_coef).float().mean().item()
-            count += 1
-    return {name: total / max(count, 1) for name, total in totals.items()}
+                totals["policy_loss"] += policy_loss.item() * n
+                totals["value_loss"] += value_loss.item() * n
+                totals["entropy"] += entropy_mean.item() * n
+                totals["approx_kl"] += ((ratio - 1) - logratio).mean().item() * n
+                totals["clipfrac"] += ((ratio - 1).abs() > config.clip_coef).float().mean().item() * n
+            samples += n
+    return {name: total / max(samples, 1) for name, total in totals.items()}
 
 
 def initial_policy(config: PPOConfig, device: torch.device, log: bool = True) -> tuple[Policy, PPOConfig]:

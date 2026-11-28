@@ -88,8 +88,8 @@ def evaluate_vs_search(
     bootstrap_samples: int = 2000,
 ) -> dict[str, Any]:
     """Plays `num_blocks * seats` paired matches against `BoundedV1` (`Engine/<depth>/<budget>`)."""
-    if temperature <= 0.0:
-        raise ValueError(f"temperature must be positive, not {temperature}")
+    if not (math.isfinite(temperature) and temperature > 0.0):
+        raise ValueError(f"temperature must be finite and positive, not {temperature}")
     dev = resolve_device(str(device)) if isinstance(device, str) else device
     vec = NativeSearchMatchVec(
         num_blocks,
@@ -117,7 +117,9 @@ def evaluate_vs_search(
             if greedy:
                 chosen = logits.argmax(-1)
             else:
-                probs = torch.softmax(logits / temperature, dim=-1)
+                masked = logits.masked_fill(~masks_t.bool(), float("-inf"))
+                shifted = masked - masked.max(dim=-1, keepdim=True).values
+                probs = torch.softmax(shifted / temperature, dim=-1)
                 chosen = torch.multinomial(probs, 1, generator=gen).squeeze(-1)
             actions.fill(0)
             actions[idx] = chosen.cpu().numpy()

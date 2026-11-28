@@ -278,6 +278,80 @@ class Pipeline(unittest.TestCase):
             (parsed.arch, parsed.d_model, parsed.n_heads, parsed.entity_layers, parsed.history_layers), ("entity_history", 128, 8, 3, 2)
         )
 
+    def test_ppo_update_uneven_batch_and_post_warmup_unfreeze(self) -> None:
+        from buckshot_rl.ppo import ppo_update
+
+        torch.manual_seed(0)
+        obs, masks, priv_obs, history = decisions(2, 6, seed=9)
+        n = 33
+        obs, masks, priv_obs, history = obs[:n], masks[:n], priv_obs[:n], history[:n]
+        policy = EntityHistoryPolicy(**SMALL)
+        with torch.no_grad():
+            actions, logprobs, _, _ = policy.get_action_and_value(obs, masks, priv_obs, history=history)
+        empty = ppo_update(
+            policy,
+            torch.optim.Adam(policy.parameters(), lr=1e-3),
+            {
+                "obs": obs[:0].numpy(),
+                "action_masks": masks[:0].numpy(),
+                "priv_obs": priv_obs[:0].numpy(),
+                "actions": actions[:0].numpy(),
+                "logprobs": logprobs[:0].numpy(),
+                "advantages": np.zeros(0, np.float32),
+                "returns": np.zeros(0, np.float32),
+                "history": history[:0].numpy(),
+            },
+            PPOConfig(num_minibatches=4, update_epochs=2),
+            torch.device("cpu"),
+        )
+        self.assertTrue(all(v == 0.0 for v in empty.values()))
+
+        # Global advantage normalization keeps exact gradients invariant to permutation/length grouping.
+        base_batch = {
+            "obs": obs.numpy(),
+            "action_masks": masks.numpy(),
+            "priv_obs": priv_obs.numpy(),
+            "actions": actions.numpy(),
+            "logprobs": logprobs.numpy(),
+            "advantages": np.linspace(-2.0, 2.0, n, dtype=np.float32),
+            "returns": np.linspace(-1.0, 1.0, n, dtype=np.float32),
+            "history": history.numpy(),
+        }
+        stats_uneven = ppo_update(
+            policy,
+            torch.optim.Adam(policy.parameters(), lr=1e-3),
+            base_batch,
+            PPOConfig(num_minibatches=4, update_epochs=2),
+            torch.device("cpu"),
+        )
+        self.assertTrue(all(np.isfinite(v) for v in stats_uneven.values()))
+
+        # Verify that after critic_warmup_updates=1 ends, update 2 trains the shared encoder/actor too.
+        with tempfile.TemporaryDirectory() as tmp:
+            init_path = os.path.join(tmp, "eh_unfreeze.pt")
+            init_policy = EntityHistoryPolicy(**SMALL)
+            save_checkpoint(init_path, init_policy)
+            trained, run_stats = train_ppo(
+                PPOConfig(
+                    mode="self-play",
+                    seats=2,
+                    rounds=1,
+                    num_envs=8,
+                    num_steps=16,
+                    total_timesteps=8 * 16 * 2,
+                    init_checkpoint=init_path,
+                    opponent_pool_size=2,
+                    critic_warmup_updates=1,
+                    eval_every=0,
+                ),
+                log=False,
+            )
+            self.assertEqual(len(run_stats), 2)
+            with torch.no_grad():
+                before = init_policy.logits(obs, masks, history)
+                after = trained.logits(obs, masks, history)
+            self.assertFalse(torch.equal(before, after))
+
 
 if __name__ == "__main__":
     unittest.main()
