@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from buckshot_rl import NUM_ACTIONS, OBS_DIM, NativeSearchMatchVec
+from buckshot_rl import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, NativeSearchMatchVec
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
 
@@ -38,6 +38,9 @@ class NativeSearchVec(unittest.TestCase):
             rng = np.random.default_rng(11)
             while active.any():
                 self.assertEqual(vec.remaining, int(active.sum()))
+                history = vec.history()
+                self.assertEqual((history.shape, history.dtype), ((6, HISTORY_LEN, HISTORY_DIM), np.float32))
+                self.assertFalse(history[active == 0].any(), "a finished match has no history")
                 obs, masks, active = vec.step(_random_legal(masks, active, rng))
             self.assertEqual(vec.remaining, 0)
             return vec.results()

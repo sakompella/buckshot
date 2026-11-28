@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from buckshot_rl import NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, generate_sft_dataset
+from buckshot_rl import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, generate_sft_dataset
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
 
@@ -50,6 +50,17 @@ class Dataset(unittest.TestCase):
             np.testing.assert_array_equal(scores.max(axis=1), values)
             self.assertTrue((masks.sum(axis=1) > 1).all(), "forced decisions are skipped")
             np.testing.assert_array_equal(data["obs"][:, seats - 2], 1.0)
+
+    def test_rows_keep_their_history_when_asked(self) -> None:
+        plain = generate_sft_dataset(30, seats=3, seed=2, **SMALL)
+        with_history = generate_sft_dataset(30, seats=3, seed=2, with_history=True, **SMALL)
+        self.assertNotIn("history", plain)
+        history = with_history.pop("history")
+        self.assertEqual((history.shape, history.dtype), ((30, HISTORY_LEN, HISTORY_DIM), np.float32))
+        self.assertTrue(((history >= 0) & (history <= 1)).all())
+        self.assertTrue(history[:, :, 0].any())
+        for key in plain:
+            np.testing.assert_array_equal(plain[key], with_history[key], key)
 
     def test_runs_are_deterministic(self) -> None:
         one = generate_sft_dataset(25, seats=3, seed=9, **SMALL)

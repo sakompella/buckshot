@@ -9,6 +9,8 @@ OBS_DIM: int
 PRIV_OBS_DIM: int
 NUM_ACTIONS: int
 MAX_SEATS: int
+HISTORY_LEN: int
+HISTORY_DIM: int
 ACTION_NAMES: list[str]
 
 class NativeVecEnv:
@@ -48,6 +50,7 @@ class NativeVecEnv:
         truncations: npt.NDArray[np.uint8],
         acting_seats: npt.NDArray[np.uint8],
     ) -> None: ...
+    def history_into(self, history: npt.NDArray[np.float32]) -> None: ...
     def allocate(
         self,
     ) -> tuple[
@@ -87,6 +90,7 @@ class NativeSearchMatchVec:
         self,
         actions: npt.NDArray[np.int64],
     ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint8], npt.NDArray[np.uint8]]: ...
+    def history(self) -> npt.NDArray[np.float32]: ...
     def results(self) -> dict[str, npt.NDArray[np.generic]]: ...
 
 def generate_sft_dataset(
@@ -101,6 +105,7 @@ def generate_sft_dataset(
     skip_forced: bool = True,
     seed: int = 0,
     num_threads: int = 0,
+    with_history: bool = False,
 ) -> dict[str, npt.NDArray[np.generic]]: ...
 
 class NativePlayMatch:

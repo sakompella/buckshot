@@ -1,4 +1,4 @@
-"""Paired-seed-block evaluation of `BuckshotPolicy` against `buckshot-search` (`BoundedV1`).
+"""Paired-seed-block evaluation of a policy (any architecture) against `buckshot-search` (`BoundedV1`).
 
 python -m buckshot_rl.eval --checkpoint sft-kl.pt --blocks 24 --depth 7 --budget 2000000 --reload-samples 256
 """
@@ -9,14 +9,17 @@ import argparse
 import json
 import math
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 
 from ._native import NativeSearchMatchVec
-from .policy import BuckshotPolicy, load_checkpoint
+from .policy import load_checkpoint
 from .ppo import resolve_device, tensors
+
+if TYPE_CHECKING:
+    from .policy import Policy
 
 # Logistic-Elo scale used across tools/arena/analysis/bt.py.
 ELO_SCALE = 400.0 / math.log(10.0)
@@ -67,7 +70,7 @@ def _elo_ci(ci: tuple[float, float]) -> list[float | None]:
 
 @torch.no_grad()
 def evaluate_vs_search(
-    policy: BuckshotPolicy,
+    policy: Policy,
     *,
     num_blocks: int = 24,
     seats: int = 2,
@@ -107,7 +110,8 @@ def evaluate_vs_search(
         while active.any():
             idx = np.flatnonzero(active)
             obs_t, masks_t = tensors(dev, obs[idx], masks[idx])
-            logits = policy.logits(obs_t, masks_t)
+            history = torch.as_tensor(vec.history()[idx], device=dev) if policy.needs_history else None
+            logits = policy.logits(obs_t, masks_t, history)
             if greedy:
                 chosen = logits.argmax(-1)
             else:
@@ -205,7 +209,7 @@ def evaluate_vs_search(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Evaluate a BuckshotPolicy checkpoint against buckshot-search.",
+        description="Evaluate a policy checkpoint (mlp or entity_history) against buckshot-search.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--checkpoint", required=True)

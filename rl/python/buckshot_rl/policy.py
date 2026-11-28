@@ -1,4 +1,12 @@
-"""`BuckshotPolicy`: a masked actor over `obs` and a critic that may also read `priv_obs`.
+"""`BuckshotPolicy`: a masked actor over `obs` and a critic that may also read `priv_obs`;
+the architectures' shared interface and checkpoints.
+
+Every policy has `arch`, `needs_history`, `spec()` (its constructor
+arguments), `logits(obs, action_mask, history=None)`,
+`value(obs, priv_obs=None, history=None)` and
+`get_action_and_value(obs, action_mask, priv_obs=None, action=None, history=None)`.
+`BuckshotPolicy` (`"mlp"`) ignores `history`; `EntityHistoryPolicy`
+(`"entity_history"`, `transformer.py`) needs it.
 
 The actor reads `obs` alone, never `priv_obs`: the hidden state is for the
 critic, which only shapes the advantages during training (an asymmetric
@@ -10,7 +18,7 @@ log-softmax and its gradients stay finite (`-inf` would turn them to NaN).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -20,6 +28,7 @@ from torch.distributions import Categorical
 from ._native import NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM
 
 MASKED_LOGIT = -1e9
+ARCHS = ("mlp", "entity_history")
 
 
 def layer_init(layer: nn.Linear, std: float = float(np.sqrt(2)), bias: float = 0.0) -> nn.Linear:
@@ -49,6 +58,11 @@ class BuckshotPolicy(nn.Module):
     `(masked logits, value)`.
     """
 
+    arch = "mlp"
+    needs_history = False
+    # The constructor arguments a checkpoint saves (`spec`).
+    SHAPE = ("hidden", "asymmetric")
+
     def __init__(self, hidden: int = 256, asymmetric: bool = True) -> None:
         super().__init__()
         self.hidden = hidden
@@ -58,17 +72,20 @@ class BuckshotPolicy(nn.Module):
         self.critic = mlp(OBS_DIM + PRIV_OBS_DIM if asymmetric else OBS_DIM, hidden)
         self.critic_head = layer_init(nn.Linear(hidden, 1), std=1.0)
 
+    def spec(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.SHAPE}
+
     @property
     def packed_dim(self) -> int:
         """The width of one packed observation row."""
         return OBS_DIM + NUM_ACTIONS + (PRIV_OBS_DIM if self.asymmetric else 0)
 
-    def logits(self, obs: torch.Tensor, action_mask: torch.Tensor) -> torch.Tensor:
-        """Action logits from `obs` alone, `MASKED_LOGIT` where `action_mask` is 0."""
+    def logits(self, obs: torch.Tensor, action_mask: torch.Tensor, history: torch.Tensor | None = None) -> torch.Tensor:
+        """Action logits from `obs` alone (`history` is ignored), `MASKED_LOGIT` where `action_mask` is 0."""
         logits = self.actor_head(self.actor(obs))
         return logits.masked_fill(action_mask == 0, MASKED_LOGIT)
 
-    def value(self, obs: torch.Tensor, priv_obs: torch.Tensor | None = None) -> torch.Tensor:
+    def value(self, obs: torch.Tensor, priv_obs: torch.Tensor | None = None, history: torch.Tensor | None = None) -> torch.Tensor:
         """The critic's value, shape `(batch,)`."""
         if self.asymmetric:
             if priv_obs is None:
@@ -82,6 +99,7 @@ class BuckshotPolicy(nn.Module):
         action_mask: torch.Tensor,
         priv_obs: torch.Tensor | None = None,
         action: torch.Tensor | None = None,
+        history: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """`(action, log_prob, entropy, value)`; samples a legal action when `action` is None."""
         dist = Categorical(logits=self.logits(obs, action_mask))
@@ -106,17 +124,37 @@ class BuckshotPolicy(nn.Module):
         return self.forward_eval(observations, state)
 
 
-def save_checkpoint(path: str | Path, policy: BuckshotPolicy, **extra: Any) -> None:
-    """Saves the weights, the shape of the policy and `extra` (plain data)."""
-    torch.save(
-        {"state_dict": policy.state_dict(), "policy": {"hidden": policy.hidden, "asymmetric": policy.asymmetric}, **extra},
-        path,
-    )
+if TYPE_CHECKING:
+    from .transformer import EntityHistoryPolicy
+
+    Policy = BuckshotPolicy | EntityHistoryPolicy
 
 
-def load_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> tuple[BuckshotPolicy, dict[str, Any]]:
-    """The policy saved at `path` and the whole checkpoint dict."""
+def policy_class(arch: str) -> type[Policy]:
+    """The class of an architecture in `ARCHS`."""
+    if arch == "mlp":
+        return BuckshotPolicy
+    if arch == "entity_history":
+        from .transformer import EntityHistoryPolicy
+
+        return EntityHistoryPolicy
+    raise ValueError(f"arch {arch!r} is not one of {ARCHS}")
+
+
+def build_policy(arch: str, shape: Any) -> Policy:
+    """A fresh `arch` policy, its constructor arguments read from the attributes of `shape` (a config)."""
+    cls = policy_class(arch)
+    return cls(**{name: getattr(shape, name) for name in cls.SHAPE})
+
+
+def save_checkpoint(path: str | Path, policy: Policy, **extra: Any) -> None:
+    """Saves the weights, the architecture and shape of the policy, and `extra` (plain data)."""
+    torch.save({"arch": policy.arch, "state_dict": policy.state_dict(), "policy": policy.spec(), **extra}, path)
+
+
+def load_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> tuple[Policy, dict[str, Any]]:
+    """The policy saved at `path` and the whole checkpoint dict; a checkpoint without `arch` is an MLP."""
     checkpoint = torch.load(path, map_location=device, weights_only=True)
-    policy = BuckshotPolicy(**checkpoint["policy"]).to(device)
+    policy = policy_class(checkpoint.get("arch", "mlp"))(**checkpoint["policy"]).to(device)
     policy.load_state_dict(checkpoint["state_dict"])
     return policy, checkpoint

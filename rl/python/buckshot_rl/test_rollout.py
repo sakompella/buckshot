@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from buckshot_rl import MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, RolloutRecorder
+from buckshot_rl import HISTORY_DIM, HISTORY_LEN, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, RolloutRecorder
 
 GAMMA, LAMBDA = 0.9, 0.8
 
@@ -113,6 +113,34 @@ class Stitching(unittest.TestCase):
             following = delta + GAMMA * LAMBDA * live * following
             expected[t] = following
         np.testing.assert_allclose(recorder.batch(GAMMA, LAMBDA)["advantages"], expected, rtol=1e-4, atol=1e-5)
+
+
+class History(unittest.TestCase):
+    def test_histories_are_kept_and_carried_like_observations(self) -> None:
+        recorder = RolloutRecorder(1, 2, use_history=True)
+        with self.assertRaises(ValueError):
+            act(recorder, [0], [0.0])
+        recorder.begin()
+        for step, seat in enumerate([0, 1]):
+            history = np.full((1, HISTORY_LEN, HISTORY_DIM), step + 1, np.float32)
+            recorder.act(
+                np.array([seat]),
+                np.zeros((1, OBS_DIM), np.float32),
+                np.ones((1, NUM_ACTIONS), np.uint8),
+                np.zeros((1, PRIV_OBS_DIM), np.float32),
+                np.zeros(1, np.int64),
+                np.zeros(1, np.float32),
+                np.zeros(1, np.float32),
+                history=history,
+            )
+            observe(recorder, [[0, 0]], [0])
+        recorder.finish(np.array([0]), np.array([0.0], np.float32))
+        # Seat 0's transition closed with its own history.
+        np.testing.assert_array_equal(recorder.batch(GAMMA, LAMBDA)["history"], np.ones((1, HISTORY_LEN, HISTORY_DIM)))
+        # Seat 1's transition is still open: it carries its history into the next rollout.
+        recorder.begin()
+        np.testing.assert_array_equal(recorder.history[1, 0], 2)
+        self.assertNotIn("history", RolloutRecorder(1, 1).batch(GAMMA, LAMBDA))
 
 
 if __name__ == "__main__":

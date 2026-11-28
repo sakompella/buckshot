@@ -1,4 +1,4 @@
-"""Supervised fine-tuning (behaviour cloning) of `BuckshotPolicy` on decisions the minimax search labels.
+"""Supervised fine-tuning (behaviour cloning) of a policy on decisions the minimax search labels.
 
     python -m buckshot_rl.sft --seats 2 --samples 20000 --depth 5 --checkpoint-out sft.pt
     python -m buckshot_rl.ppo --mode self-play --seats 2 --init-checkpoint sft.pt
@@ -16,6 +16,11 @@ With `--vf-coef > 0` the critic regresses the best score as a centered
 outcome, `(n * value - 1) / (n - 1)` at a table of `n`: the scale of
 `BuckshotVecEnv`'s rewards, so a warm-started PPO critic starts calibrated.
 
+`--arch mlp` (the default) trains `BuckshotPolicy`; `--arch entity_history`
+trains `EntityHistoryPolicy`, which also reads each row's turn history, so
+its rows carry `history` (generated with it, or read from a `.npz` saved
+with it). `--with-history` keeps the history in the rows of any arch.
+
 The rows are split by position: the last `--val-frac` rows are the validation
 set, so apart from one match at the boundary no match has rows on both sides.
 Each epoch reports the validation top-1 agreement with the search, the mean
@@ -29,19 +34,25 @@ from __future__ import annotations
 import argparse
 import time
 from dataclasses import asdict, dataclass, fields
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from ._native import generate_sft_dataset
-from .policy import BuckshotPolicy, save_checkpoint
+from .policy import ARCHS, build_policy, policy_class, save_checkpoint
 from .ppo import evaluate_vs_random, resolve_device
+
+if TYPE_CHECKING:
+    from .policy import Policy
 
 LOSSES = ("ce", "kl")
 # The arrays of a dataset, as `generate_sft_dataset` returns them.
 DATA_KEYS = ("obs", "action_masks", "priv_obs", "best_actions", "move_scores", "best_values")
+# The turn history of each row, in datasets generated `with_history`. It is kept
+# as float16, which holds every value of a token exactly at half the memory.
+HISTORY_KEY = "history"
 # A blunder gives up this many points of round win chance or more (CONTEXT.md).
 BLUNDER_POINTS = 15.0
 
@@ -58,6 +69,8 @@ class SFTConfig:
     expert_play_prob: float = 0.5
     explore_temp: float = 0.0
     skip_forced: bool = True
+    # Keep each row's turn history (always on for an arch that reads it).
+    with_history: bool = False
     num_threads: int = 0
     load_data: str | None = None
     save_data: str | None = None
@@ -65,7 +78,15 @@ class SFTConfig:
     loss: str = "ce"
     soft_temp: float = 0.05
     vf_coef: float = 0.5
+    arch: str = "mlp"
+    # The MLP's width (`arch="mlp"`).
     hidden: int = 256
+    # EntityHistoryPolicy's shape (`arch="entity_history"`).
+    d_model: int = 64
+    n_heads: int = 4
+    entity_layers: int = 2
+    history_layers: int = 1
+    ffn_mult: int = 2
     asymmetric: bool = True
     epochs: int = 20
     batch_size: int = 256
@@ -77,11 +98,23 @@ class SFTConfig:
     device: str = "auto"
 
 
+def read_dataset(path: str) -> dict[str, np.ndarray]:
+    """The rows saved at `path`, with their history if it was saved."""
+    with np.load(path) as saved:
+        data = {key: saved[key] for key in (*DATA_KEYS, HISTORY_KEY) if key in saved}
+    if HISTORY_KEY in data:
+        data[HISTORY_KEY] = data[HISTORY_KEY].astype(np.float16)
+    return data
+
+
+def needs_history(config: SFTConfig) -> bool:
+    return config.with_history or policy_class(config.arch).needs_history
+
+
 def load_dataset(config: SFTConfig, log: bool = True) -> dict[str, np.ndarray]:
     """The rows of `--load-data`, or freshly generated ones."""
     if config.load_data:
-        with np.load(config.load_data) as saved:
-            data = {key: saved[key] for key in DATA_KEYS}
+        data = read_dataset(config.load_data)
         if log:
             print(f"loaded {len(data['best_actions'])} rows from {config.load_data}", flush=True)
     else:
@@ -98,7 +131,10 @@ def load_dataset(config: SFTConfig, log: bool = True) -> dict[str, np.ndarray]:
             skip_forced=config.skip_forced,
             seed=config.seed,
             num_threads=config.num_threads,
+            with_history=needs_history(config),
         )
+        if HISTORY_KEY in data:
+            data[HISTORY_KEY] = data[HISTORY_KEY].astype(np.float16)
         elapsed = time.perf_counter() - started
         if log:
             rows = len(data["best_actions"])
@@ -119,13 +155,15 @@ def centered_value(obs: torch.Tensor, best_values: torch.Tensor) -> torch.Tensor
     return (seats * best_values - 1.0) / (seats - 1.0)
 
 
-def to_tensors(data: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    return {key: torch.as_tensor(data[key], device=device) for key in DATA_KEYS}
+def to_tensors(data: dict[str, np.ndarray] | dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+    """The arrays of `data` (its history too, if it has one) as tensors on `device`."""
+    return {key: torch.as_tensor(data[key], device=device) for key in (*DATA_KEYS, HISTORY_KEY) if key in data}
 
 
-def losses(policy: BuckshotPolicy, batch: dict[str, torch.Tensor], config: SFTConfig) -> tuple[torch.Tensor, torch.Tensor]:
+def losses(policy: Policy, batch: dict[str, torch.Tensor], config: SFTConfig) -> tuple[torch.Tensor, torch.Tensor]:
     """`(policy_loss, value_loss)` of one batch; the value loss is 0 with `vf_coef == 0`."""
-    logits = policy.logits(batch["obs"], batch["action_masks"])
+    history = batch.get(HISTORY_KEY)
+    logits = policy.logits(batch["obs"], batch["action_masks"], history)
     if config.loss == "ce":
         policy_loss = F.cross_entropy(logits, batch["best_actions"])
     else:
@@ -137,7 +175,7 @@ def losses(policy: BuckshotPolicy, batch: dict[str, torch.Tensor], config: SFTCo
         policy_loss = terms.sum(-1).mean()
     if config.vf_coef == 0:
         return policy_loss, torch.zeros((), device=logits.device)
-    values = policy.value(batch["obs"], batch["priv_obs"] if policy.asymmetric else None)
+    values = policy.value(batch["obs"], batch["priv_obs"] if policy.asymmetric else None, history)
     value_loss = 0.5 * (values - centered_value(batch["obs"], batch["best_values"])).pow(2).mean()
     return policy_loss, value_loss
 
@@ -148,7 +186,7 @@ def chunks(rows: int, size: int = 4096) -> list[slice]:
 
 
 @torch.no_grad()
-def mean_loss(policy: BuckshotPolicy, data: dict[str, torch.Tensor], config: SFTConfig) -> float:
+def mean_loss(policy: Policy, data: dict[str, torch.Tensor], config: SFTConfig) -> float:
     """The mean of `policy_loss + vf_coef * value_loss` over `data`."""
     rows = len(data["best_actions"])
     total = 0.0
@@ -160,7 +198,7 @@ def mean_loss(policy: BuckshotPolicy, data: dict[str, torch.Tensor], config: SFT
 
 @torch.no_grad()
 def evaluate_regret(
-    policy: BuckshotPolicy, data: dict[str, np.ndarray] | dict[str, torch.Tensor], device: str | torch.device = "cpu"
+    policy: Policy, data: dict[str, np.ndarray] | dict[str, torch.Tensor], device: str | torch.device = "cpu"
 ) -> dict[str, float]:
     """How the policy's greedy move compares with the search's, over the rows of `data`.
 
@@ -170,11 +208,17 @@ def evaluate_regret(
     - `blunder_pct`: the percentage of rows with a regret of 15 points or more.
     """
     device = torch.device(device)
-    tensors = {key: torch.as_tensor(data[key], device=device) for key in DATA_KEYS}
+    tensors = to_tensors(data, device)
+    history = tensors.get(HISTORY_KEY)
+    if policy.needs_history and history is None:
+        raise ValueError(f"{type(policy).__name__} needs rows with a history")
     was_training = policy.training
     policy.eval()
     chosen = torch.cat(
-        [policy.logits(tensors["obs"][part], tensors["action_masks"][part]).argmax(-1) for part in chunks(len(tensors["best_actions"]))]
+        [
+            policy.logits(tensors["obs"][part], tensors["action_masks"][part], None if history is None else history[part]).argmax(-1)
+            for part in chunks(len(tensors["best_actions"]))
+        ]
     )
     policy.train(was_training)
     scores = tensors["move_scores"].gather(1, chosen[:, None]).squeeze(1)
@@ -188,7 +232,7 @@ def evaluate_regret(
 
 def train_sft(
     config: SFTConfig, data: dict[str, np.ndarray] | None = None, log: bool = True
-) -> tuple[BuckshotPolicy, list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[Policy, list[dict[str, Any]], dict[str, Any]]:
     """Trains a fresh policy on `data` (by default `load_dataset(config)`), saved to `save_data` if set.
 
     Returns the policy, one stats dict per epoch and a summary. The policy has
@@ -201,11 +245,15 @@ def train_sft(
         raise ValueError(f"loss {config.loss!r} is not one of {LOSSES}")
     if config.soft_temp <= 0:
         raise ValueError("soft_temp must be positive")
+    if config.arch not in ARCHS:
+        raise ValueError(f"arch {config.arch!r} is not one of {ARCHS}")
     device = resolve_device(config.device)
     torch.manual_seed(config.seed)
     generator = torch.Generator().manual_seed(config.seed)
     if data is None:
         data = load_dataset(config, log=log)
+    if policy_class(config.arch).needs_history and HISTORY_KEY not in data:
+        raise ValueError(f"arch {config.arch!r} needs rows with a history: generate them with_history")
     if config.save_data:
         np.savez_compressed(config.save_data, **data)
     train_np, val_np = split_dataset(data, config.val_frac)
@@ -214,7 +262,7 @@ def train_sft(
     if rows == 0:
         raise ValueError("no rows to train on")
 
-    policy = BuckshotPolicy(config.hidden, config.asymmetric).to(device)
+    policy = build_policy(config.arch, config).to(device)
     optimizer = torch.optim.Adam(policy.parameters(), lr=config.lr)
     history: list[dict[str, Any]] = []
     best_state: dict[str, torch.Tensor] | None = None
@@ -263,7 +311,7 @@ def format_stats(stats: dict[str, Any]) -> str:
 def parse_args(argv: list[str] | None = None) -> SFTConfig:
     defaults = SFTConfig()
     parser = argparse.ArgumentParser(
-        description="Supervised fine-tuning of BuckshotPolicy on search-labelled decisions.",
+        description="Supervised fine-tuning of a policy on search-labelled decisions.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     for field in fields(SFTConfig):
@@ -273,6 +321,8 @@ def parse_args(argv: list[str] | None = None) -> SFTConfig:
             parser.add_argument(flag, type=int, choices=(2, 3, 4), default=value)
         elif field.name == "loss":
             parser.add_argument(flag, choices=LOSSES, default=value)
+        elif field.name == "arch":
+            parser.add_argument(flag, choices=ARCHS, default=value)
         elif isinstance(value, bool):
             parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=value)
         elif value is None:

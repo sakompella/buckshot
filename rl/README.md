@@ -13,10 +13,11 @@ lockfile, and none of them cover `rl/`.
 
 | path | what |
 |------|------|
-| `core/` | `buckshot-env`: safe Rust (`#![forbid(unsafe_code)]`). Actions, observations, rewards, the vector and the search-labelled dataset (`sft.rs`). |
+| `core/` | `buckshot-env`: safe Rust (`#![forbid(unsafe_code)]`). Actions, observations, the turn history (`history.rs`), rewards, the vector and the search-labelled dataset (`sft.rs`). |
 | `py/` | `buckshot-env-py`: the PyO3 module `buckshot_rl._native` (a cdylib). |
 | `python/buckshot_rl/` | `BuckshotVecEnv`, the Python wrapper, and its tests. |
-| `python/buckshot_rl/policy.py` | `BuckshotPolicy`: masked actor, asymmetric critic, checkpoints (PyTorch). |
+| `python/buckshot_rl/policy.py` | `BuckshotPolicy`: masked actor, asymmetric critic, checkpoints of every architecture (PyTorch). |
+| `python/buckshot_rl/transformer.py` | `EntityHistoryPolicy`: a transformer over entity tokens and the turn history (PyTorch). |
 | `python/buckshot_rl/rollout.py` | `RolloutRecorder`: per-seat transitions and GAE for self-play (NumPy). |
 | `python/buckshot_rl/ppo.py` | Masked PPO trainer and `evaluate_vs_random` (`python -m buckshot_rl.ppo`). |
 | `python/buckshot_rl/sft.py` | Supervised fine-tuning on search-labelled decisions and `evaluate_regret` (`python -m buckshot_rl.sft`). |
@@ -129,6 +130,25 @@ hold exact probabilities over the orders the log allows
 `priv_obs` (`PRIV_OBS_DIM` = 46) is the hidden state (the gun's shells,
 true health, the deck), for an asymmetric critic. Never feed it to a policy.
 
+### Turn history
+
+`history` (`HISTORY_LEN` = 64 turns of `HISTORY_DIM` = 43 floats in
+`[0, 1]`, the newest first, zero tokens after the last) holds the match's
+last decisions of every seat: who acted, the move (kind, item, seats), the
+round, load and shells left when it was made, whether it was made on the load
+in the gun now and how many shells left the gun since, and what the table saw
+follow it (a live or blank shot or ejection, damage, a heal, a glass or phone
+used, a round won). `core/src/history.rs` has the layout. It reads the moves
+and the public events only, never a seat's secret (what a glass or a phone
+showed) and never the `State`; seats are offsets from the reader, as in
+`obs`. A new match starts with no turn, so no turn crosses matches.
+
+It is off by default, so `BuckshotPolicy` runs pay nothing for it:
+`BuckshotVecEnv(..., with_history=True)` fills `info["history"]` after each
+reset and step (`NativeVecEnv.history_into`), `NativeSearchMatchVec.history()`
+returns the policy seats' histories, and `generate_sft_dataset(...,
+with_history=True)` adds a `history` array to the rows.
+
 ## Rewards
 
 Zero-sum over the seats of a match. For a seat's share `w` of an outcome at
@@ -178,6 +198,27 @@ sampled. With `--asymmetric` (the default) the critic reads
 advantages, while the policy that is played never sees it. The tests check
 that changing `priv_obs` changes neither the actor's logits nor its
 gradients. `--no-asymmetric` gives the critic `obs` only.
+
+### EntityHistoryPolicy
+
+`--arch entity_history` (PPO and SFT) trains `EntityHistoryPolicy`
+(`transformer.py`) in place of the MLP. It splits `obs` into 13 tokens (the
+table, four seats and eight chamber offsets, with shared encoders and learned
+offset embeddings; empty seats and offsets past the shells left are masked),
+runs pre-norm self-attention over them and cross-attention to the 64 turns
+(plus one learned key that is never masked, so the first decision of a match
+is finite), and scores the 44 actions with heads shared across seats
+(`shoot`, `jam`, `steal`) and opponent pairs (`steal_jam`). The value head
+reads the table token, the actor's seat, the mean seat and, when asymmetric,
+`priv_obs`. `--d-model` (64), `--n-heads` (4), `--entity-layers` (2),
+`--history-layers` (1) and `--ffn-mult` (2) set its shape.
+
+Checkpoints save `arch`; one without it is an MLP, so every older checkpoint
+loads as before. Every policy takes `history=` in `logits`, `value` and
+`get_action_and_value` (the MLP ignores it), so PPO pools mix
+architectures: an `entity_history` learner can play pinned MLP anchors
+(`--anchor-checkpoint sft-kl.pt`) and the other way round, and
+`python -m buckshot_rl.eval` scores either.
 
 ### Self-play credit assignment
 

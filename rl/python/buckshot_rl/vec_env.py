@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from ._native import MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativeVecEnv
+from ._native import HISTORY_DIM, HISTORY_LEN, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativeVecEnv
 
 
 class BuckshotVecEnv:
@@ -29,6 +29,9 @@ class BuckshotVecEnv:
       column sums to its return over a match.
     - `info["priv_obs"]` float32 `(n, PRIV_OBS_DIM)`: the hidden state, for a
       critic only.
+    - `info["history"]` float32 `(n, HISTORY_LEN, HISTORY_DIM)`, with
+      `with_history=True` only: the match's last turns, public facts only,
+      for the acting seat (see `rl/core/src/history.rs`).
 
     With `controlled_seat=None` every seat's decisions come back (self-play);
     with a table position, the other seats play uniformly random legal moves.
@@ -44,6 +47,7 @@ class BuckshotVecEnv:
         controlled_seat: int | None = None,
         seed: int = 0,
         num_threads: int = 1,
+        with_history: bool = False,
     ) -> None:
         self.num_envs = num_envs
         self.seats = seats
@@ -65,6 +69,10 @@ class BuckshotVecEnv:
             "acting_seats": self.acting_seats,
             "seat_rewards": self.seat_rewards,
         }
+        self.history: np.ndarray | None = None
+        if with_history:
+            self.history = np.zeros((n, HISTORY_LEN, HISTORY_DIM), dtype=np.float32)
+            self.info["history"] = self.history
         self.single_observation_space, self.single_action_space = _spaces()
 
     def _buffers(self) -> tuple[np.ndarray, ...]:
@@ -84,6 +92,7 @@ class BuckshotVecEnv:
         if seed is not None:
             self._seed = seed
         self._native.reset_into(self._seed, *self._buffers())
+        self._write_history()
         return self.obs, self.info
 
     def step(self, actions: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
@@ -94,7 +103,12 @@ class BuckshotVecEnv:
             raise ValueError(f"actions has shape {actions.shape}, expected {self._actions.shape}")
         np.copyto(self._actions, actions, casting="same_kind")
         self._native.step_into(self._actions, *self._buffers())
+        self._write_history()
         return self.obs, self.rewards, self.terminals, self.truncations, self.info
+
+    def _write_history(self) -> None:
+        if self.history is not None:
+            self._native.history_into(self.history)
 
     def sample_legal_actions(self, rng: np.random.Generator) -> np.ndarray:
         """A uniformly random legal action per environment."""

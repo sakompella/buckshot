@@ -2,15 +2,17 @@
 //! NumPy buffers the caller allocates once. Every call checks each buffer's
 //! dtype, shape and C order, then fills it in place with the GIL released.
 //! [`generate_sft_dataset`] returns the search-labelled decisions of
-//! [`buckshot_env::sft`] as new arrays. `NativePlayMatch` is one match for a
-//! person against bots, its views as Python data.
+//! [`buckshot_env::sft`] as new arrays. `history_into` and `history` write
+//! the turn histories of [`buckshot_env::history`], and `NativePlayMatch` is
+//! one match for a person against bots, its views as Python data.
 
 use buckshot_env::{
-    ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, SearchMatchConfig,
-    SearchMatchVec, SearchStep, SftConfig, VecEnv,
+    ACTION_NAMES, EnvConfig, EnvError, HISTORY_DIM, HISTORY_LEN, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode,
+    SearchMatchConfig, SearchMatchVec, SearchStep, SftConfig, VecEnv,
 };
 use numpy::{
-    PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1, PyReadwriteArray2, PyUntypedArray, PyUntypedArrayMethods,
+    PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1, PyReadwriteArray2, PyReadwriteArray3,
+    PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -180,6 +182,16 @@ impl NativeVecEnv {
         buffers.run(py, n, |outputs| env.step_into(actions, outputs))
     }
 
+    /// Writes each environment's turn history for its acting seat into
+    /// `history`, float32 `(num_envs, HISTORY_LEN, HISTORY_DIM)`: call it
+    /// after `reset_into` or `step_into`.
+    fn history_into<'py>(&self, py: Python<'py>, mut history: PyReadwriteArray3<'py, f32>) -> PyResult<()> {
+        check("history", history.as_untyped(), &[self.env.num_envs(), HISTORY_LEN, HISTORY_DIM])?;
+        let out = history.as_slice_mut()?;
+        let env = &self.env;
+        py.detach(|| env.history_into(out)).map_err(|error| value_error(&error))
+    }
+
     /// The `(obs, action_masks, priv_obs, rewards, seat_rewards, terminals,
     /// truncations, acting_seats)` buffers for this vector, freshly allocated.
     #[expect(clippy::type_complexity, reason = "one array per buffer, as Python receives them")]
@@ -215,7 +227,8 @@ impl NativeVecEnv {
 /// `(n, OBS_DIM)`, `action_masks` uint8 `(n, NUM_ACTIONS)`, `priv_obs`
 /// float32 `(n, PRIV_OBS_DIM)`, `best_actions` int64 `(n,)`, `move_scores`
 /// float32 `(n, NUM_ACTIONS)` (`-1` off the menu) and `best_values` float32
-/// `(n,)`. Raises `ValueError` for a config out of range.
+/// `(n,)`, and with `with_history` `history` float32
+/// `(n, HISTORY_LEN, HISTORY_DIM)`. Raises `ValueError` for a config out of range.
 #[pyfunction]
 #[pyo3(signature = (
     num_samples,
@@ -229,6 +242,7 @@ impl NativeVecEnv {
     skip_forced = true,
     seed = 0,
     num_threads = 0,
+    with_history = false,
 ))]
 #[expect(clippy::too_many_arguments, reason = "one keyword per SftConfig field")]
 fn generate_sft_dataset(
@@ -244,6 +258,7 @@ fn generate_sft_dataset(
     skip_forced: bool,
     seed: u64,
     num_threads: usize,
+    with_history: bool,
 ) -> PyResult<Bound<'_, PyDict>> {
     let config = SftConfig {
         seats,
@@ -254,6 +269,7 @@ fn generate_sft_dataset(
         expert_play_prob,
         explore_temp,
         skip_forced,
+        with_history,
         seed,
         num_threads,
     };
@@ -268,6 +284,12 @@ fn generate_sft_dataset(
     dict.set_item("best_actions", PyArray1::from_vec(py, data.best_actions))?;
     dict.set_item("move_scores", PyArray1::from_vec(py, data.move_scores).reshape([n, NUM_ACTIONS])?)?;
     dict.set_item("best_values", PyArray1::from_vec(py, data.best_values))?;
+    if with_history {
+        dict.set_item(
+            "history",
+            PyArray1::from_vec(py, data.history).reshape([n, HISTORY_LEN, HISTORY_DIM])?,
+        )?;
+    }
     Ok(dict)
 }
 
@@ -359,6 +381,15 @@ impl NativeSearchMatchVec {
         step_arrays(py, n, step)
     }
 
+    /// Each match's turn history for its policy seat, float32
+    /// `(num_matches, HISTORY_LEN, HISTORY_DIM)`, zeros for a finished match.
+    fn history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
+        let n = self.vec.num_matches();
+        let vec = &self.vec;
+        let history = py.detach(|| vec.history());
+        PyArray1::from_vec(py, history).reshape([n, HISTORY_LEN, HISTORY_DIM])
+    }
+
     fn results<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = self.vec.results();
         let dict = PyDict::new(py);
@@ -381,6 +412,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PRIV_OBS_DIM", PRIV_OBS_DIM)?;
     m.add("NUM_ACTIONS", NUM_ACTIONS)?;
     m.add("MAX_SEATS", MAX_SEATS)?;
+    m.add("HISTORY_LEN", HISTORY_LEN)?;
+    m.add("HISTORY_DIM", HISTORY_DIM)?;
     m.add("ACTION_NAMES", ACTION_NAMES.to_vec())?;
     m.add_class::<NativeVecEnv>()?;
     m.add_class::<NativeSearchMatchVec>()?;

@@ -46,6 +46,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::action::{NUM_ACTIONS, decode_action, position, seat_at, write_legal_mask};
+use crate::history::{HISTORY_DIM, HISTORY_LEN, History};
 use crate::obs::{OBS_DIM, PRIV_OBS_DIM, encode_obs, encode_priv_obs};
 use crate::rng::Rng;
 
@@ -209,6 +210,7 @@ struct Env {
     state: State,
     stepper: Stepper,
     observer: Observer,
+    history: History,
     rng: Rng,
     /// Each seat's reward not yet delivered, by table position.
     held: [f32; MAX_SEATS],
@@ -248,6 +250,7 @@ impl Env {
             state: start(&shared.config).state,
             stepper: Stepper::default(),
             observer: Observer::new(shared.table),
+            history: History::default(),
             rng,
             held: [0.0; MAX_SEATS],
             acted: [false; MAX_SEATS],
@@ -268,6 +271,8 @@ impl Env {
             self.state = started.state;
             self.observer.reset();
             self.observer.observe(started.notes.as_slice());
+            self.history.reset();
+            self.history.observe(started.notes.as_slice());
             self.held = [0.0; MAX_SEATS];
             self.acted = [false; MAX_SEATS];
             if !self.advance(shared, env)? {
@@ -287,6 +292,7 @@ impl Env {
         }
         let notes = self.stepper.notes();
         self.observer.observe(notes);
+        self.history.observe(notes);
         if shared.reward_mode == RewardMode::RoundWin {
             for note in notes {
                 if let Note::Shown(GameEvent::RoundWon { seat: winner, .. }) = *note {
@@ -312,6 +318,9 @@ impl Env {
                         return Err(EnvError::Stuck(env));
                     };
                     let n = self.rng.below(u32::try_from(menu.len()).unwrap_or(u32::MAX));
+                    if let Some(chosen) = menu.clamped(n) {
+                        self.history.record(menu.seat(), chosen.to_move());
+                    }
                     self.answer(shared, env, n)?;
                 }
                 _ => {
@@ -398,6 +407,9 @@ impl Env {
         self.acted[played] = true;
         row.seat_rewards.fill(0.0);
         *row.truncation = 0;
+        if let Some(chosen) = self.menu.as_ref().and_then(|menu| menu.clamped(choice)) {
+            self.history.record(self.actor, chosen.to_move());
+        }
         self.answer(shared, env, choice)?;
         let ended = self.advance(shared, env)?;
         if ended {
@@ -572,12 +584,40 @@ impl VecEnv {
         }
         self.each(outputs, |shared, env, state, choice, row| state.step(shared, env, choice, row))
     }
+
+    /// Writes each environment's history (see [`crate::history`]) for its
+    /// acting seat into `out`, `num_envs * HISTORY_LEN * HISTORY_DIM` long:
+    /// call it after [`VecEnv::reset_into`] or [`VecEnv::step_into`].
+    ///
+    /// # Errors
+    ///
+    /// [`EnvError::Buffer`] for a buffer of the wrong length (nothing is written).
+    pub fn history_into(&self, out: &mut [f32]) -> Result<(), EnvError> {
+        const SIZE: usize = HISTORY_LEN * HISTORY_DIM;
+        if out.len() != self.envs.len() * SIZE {
+            return Err(EnvError::Buffer {
+                name: "history",
+                expected: self.envs.len() * SIZE,
+                got: out.len(),
+            });
+        }
+        let table = self.shared.table;
+        let rows = out.as_chunks_mut::<SIZE>().0;
+        let write = |(env, out): (&Env, &mut [f32; SIZE])| env.history.encode(table, env.actor, out);
+        match &self.threads {
+            Threads::Caller => self.envs.iter().zip(rows).for_each(write),
+            Threads::Global => self.envs.par_iter().zip(rows.par_iter_mut()).for_each(write),
+            Threads::Pool(pool) => pool.install(|| self.envs.par_iter().zip(rows.par_iter_mut()).for_each(write)),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{EnvConfig, EnvError, MAX_SEATS, Outputs, RewardMode, VecEnv};
     use crate::action::NUM_ACTIONS;
+    use crate::history::{HISTORY_DIM, HISTORY_LEN};
     use crate::obs::{OBS_DIM, PRIV_OBS_DIM};
     use crate::rng::Rng;
 
@@ -737,6 +777,44 @@ mod tests {
         assert_eq!(one, run(1), "a rerun differs");
         assert_eq!(one, run(4), "four threads differ from one");
         assert_eq!(one, run(0), "the global pool differs from one thread");
+    }
+
+    /// Each environment's history holds its match's turns alone: a new
+    /// match (after a reset or an end) starts with none.
+    #[test]
+    fn histories_hold_one_match_each() {
+        let size = HISTORY_LEN * HISTORY_DIM;
+        for threads in [1, 3] {
+            let n = 8;
+            let mut env = VecEnv::new(n, config(3, None, RewardMode::MatchWin, threads)).unwrap();
+            let mut out = Buffers::new(n);
+            let mut history = vec![f32::NAN; n * size];
+            env.reset_into(2, &mut out.outputs()).unwrap();
+            env.history_into(&mut history).unwrap();
+            assert!(history.iter().all(|x| *x == 0.0), "a match starts with no history");
+            let mut rng = Rng::new(4, 0);
+            let mut turns = vec![0usize; n];
+            let mut ended = 0;
+            for _ in 0..400 {
+                let actions = out.legal_actions(&mut rng);
+                env.step_into(&actions, &mut out.outputs()).unwrap();
+                env.history_into(&mut history).unwrap();
+                for (i, turns) in turns.iter_mut().enumerate() {
+                    *turns = if out.terminals[i] == 1 { 0 } else { *turns + 1 };
+                    ended += usize::from(out.terminals[i]);
+                    let valid = history[i * size..(i + 1) * size]
+                        .chunks(HISTORY_DIM)
+                        .filter(|token| token[0] > 0.0)
+                        .count();
+                    assert_eq!(valid, (*turns).min(HISTORY_LEN), "env {i}");
+                }
+            }
+            assert!(ended > 0, "no match ended");
+            assert!(matches!(
+                env.history_into(&mut history[1..]),
+                Err(EnvError::Buffer { name: "history", .. })
+            ));
+        }
     }
 
     #[test]

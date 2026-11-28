@@ -6,7 +6,7 @@ observations, actions and rewards.
 
 The environment and `generate_sft_dataset` (decisions labelled by the minimax
 search) need only NumPy. The trainers load on first use: PyTorch for
-`BuckshotPolicy`, the PPO and the SFT names (`pip install buckshot-rl[train]`),
+`BuckshotPolicy`, `EntityHistoryPolicy`, the PPO and the SFT names (`pip install buckshot-rl[train]`),
 and PufferLib as well for `train_puffer`.
 """
 
@@ -15,13 +15,25 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-from ._native import ACTION_NAMES, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativeSearchMatchVec, NativeVecEnv, generate_sft_dataset
+from ._native import (
+    ACTION_NAMES,
+    HISTORY_DIM,
+    HISTORY_LEN,
+    MAX_SEATS,
+    NUM_ACTIONS,
+    OBS_DIM,
+    PRIV_OBS_DIM,
+    NativeSearchMatchVec,
+    NativeVecEnv,
+    generate_sft_dataset,
+)
 from .rollout import RolloutRecorder
 from .vec_env import BuckshotVecEnv
 
 # Names of the modules that need PyTorch (or PufferLib), imported on first use.
 _LAZY = {
     "BuckshotPolicy": "policy",
+    "EntityHistoryPolicy": "transformer",
     "load_checkpoint": "policy",
     "save_checkpoint": "policy",
     "PPOConfig": "ppo",
@@ -37,6 +49,8 @@ _LAZY = {
 
 __all__ = [
     "ACTION_NAMES",
+    "HISTORY_DIM",
+    "HISTORY_LEN",
     "MAX_SEATS",
     "NUM_ACTIONS",
     "OBS_DIM",

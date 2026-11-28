@@ -28,6 +28,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::action::{NUM_ACTIONS, encode_move, write_legal_mask};
+use crate::history::{HISTORY_DIM, HISTORY_LEN, History};
 use crate::obs::{OBS_DIM, PRIV_OBS_DIM, encode_obs, encode_priv_obs};
 use crate::rng::Rng;
 use crate::vec_env::EnvError;
@@ -68,6 +69,8 @@ pub struct SftConfig {
     pub explore_temp: f32,
     /// Skips decisions with a single legal move (they are still played).
     pub skip_forced: bool,
+    /// Writes each row's history (see [`crate::history`]).
+    pub with_history: bool,
     pub seed: u64,
     /// 1 plays on the caller's thread, 0 on rayon's global pool, more on a
     /// pool of that many.
@@ -85,6 +88,7 @@ impl Default for SftConfig {
             expert_play_prob: 0.5,
             explore_temp: 0.0,
             skip_forced: true,
+            with_history: false,
             seed: 0,
             num_threads: 0,
         }
@@ -93,7 +97,9 @@ impl Default for SftConfig {
 
 /// Labelled decisions, row-major: `obs` is `len * OBS_DIM`, `action_masks`
 /// and `move_scores` `len * NUM_ACTIONS`, `priv_obs` `len * PRIV_OBS_DIM`,
-/// `best_actions` and `best_values` `len`.
+/// `best_actions` and `best_values` `len`, and `history`
+/// `len * HISTORY_LEN * HISTORY_DIM` with [`SftConfig::with_history`]
+/// (empty without).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SftDataset {
     pub len: usize,
@@ -103,6 +109,7 @@ pub struct SftDataset {
     pub best_actions: Vec<i64>,
     pub move_scores: Vec<f32>,
     pub best_values: Vec<f32>,
+    pub history: Vec<f32>,
 }
 
 /// One labelled decision.
@@ -112,6 +119,8 @@ struct Row {
     priv_obs: [f32; PRIV_OBS_DIM],
     best_action: usize,
     move_scores: [f32; NUM_ACTIONS],
+    /// Empty without [`SftConfig::with_history`].
+    history: Vec<f32>,
 }
 
 /// The search's position line (`web/src/analysis/native-input.ts`
@@ -395,6 +404,7 @@ struct Shared {
     expert_odds: u32,
     explore_temp: f32,
     skip_forced: bool,
+    with_history: bool,
     seed: u64,
 }
 
@@ -479,6 +489,7 @@ pub fn generate_sft_dataset(num_samples: usize, config: SftConfig) -> Result<Sft
         expert_odds: odds(config.expert_play_prob),
         explore_temp: config.explore_temp,
         skip_forced: config.skip_forced,
+        with_history: config.with_history,
         seed: config.seed,
     };
 
@@ -522,6 +533,7 @@ fn dataset(rows: &[Row]) -> SftDataset {
         best_actions: rows.iter().map(|row| i64::try_from(row.best_action).unwrap_or(-1)).collect(),
         best_values: rows.iter().map(|row| row.move_scores[row.best_action]).collect(),
         move_scores: rows.iter().flat_map(|row| row.move_scores).collect(),
+        history: rows.iter().flat_map(|row| row.history.iter().copied()).collect(),
     }
 }
 
@@ -532,6 +544,8 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
     let mut state = started.state;
     let mut observer = Observer::new(shared.table);
     observer.observe(started.notes.as_slice());
+    let mut history = History::default();
+    history.observe(started.notes.as_slice());
     // Each seat's log, by socket.
     let mut logs: [Vec<Heard>; 4] = Default::default();
     for seat in shared.table.seats().iter() {
@@ -542,11 +556,18 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
     while !matches!(state.phase, Phase::Ended) {
         let answer = match request(&shared.rules, &state) {
             Request::Draw { range, .. } => rng.below(range.extra.saturating_add(2)),
-            Request::Choose(menu) if shared.skip_forced && menu.len() <= 1 => 0,
             Request::Choose(menu) => {
                 let me = menu.seat();
-                let (row, choice) = label(shared, &state, &observer, &logs[me.index()], &menu, &mut rng)?;
-                rows.push(row);
+                let choice = if shared.skip_forced && menu.len() <= 1 {
+                    0
+                } else {
+                    let (row, choice) = label(shared, &state, &observer, &history, &logs[me.index()], &menu, &mut rng)?;
+                    rows.push(row);
+                    choice
+                };
+                if let Some(chosen) = menu.clamped(choice) {
+                    history.record(me, chosen.to_move());
+                }
                 choice
             }
             Request::Finished | Request::Stuck => return Err(EnvError::Stuck(index)),
@@ -558,6 +579,7 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
             return Err(EnvError::NotesOverflowed(index));
         }
         observer.observe(stepper.notes());
+        history.observe(stepper.notes());
         for seat in shared.table.seats().iter() {
             logs[seat.index()].extend(hear(stepper.notes(), seat));
         }
@@ -566,7 +588,15 @@ fn play_match(shared: &Shared, index: usize) -> Result<Vec<Row>, EnvError> {
 }
 
 /// The row of the decision at `state` for the menu's seat, and the menu index played next.
-fn label(shared: &Shared, state: &State, observer: &Observer, log: &[Heard], menu: &Menu, rng: &mut Rng) -> Result<(Row, u32), EnvError> {
+fn label(
+    shared: &Shared,
+    state: &State,
+    observer: &Observer,
+    history: &History,
+    log: &[Heard],
+    menu: &Menu,
+    rng: &mut Rng,
+) -> Result<(Row, u32), EnvError> {
     let me = menu.seat();
     let view = observer.view(&shared.rules, state, me);
     let line = encode_position_line(shared.table, true, me, &view.board, log);
@@ -583,7 +613,12 @@ fn label(shared: &Shared, state: &State, observer: &Observer, log: &[Heard], men
         priv_obs: [0.0; PRIV_OBS_DIM],
         best_action: 0,
         move_scores: [ILLEGAL_SCORE; NUM_ACTIONS],
+        history: Vec::new(),
     };
+    if shared.with_history {
+        row.history = vec![0.0; HISTORY_LEN * HISTORY_DIM];
+        history.encode(shared.table, me, &mut row.history);
+    }
     write_legal_mask(&view, &mut row.action_mask);
     encode_obs(&view, &mut row.obs);
     encode_priv_obs(state, me, &mut row.priv_obs);
@@ -648,6 +683,7 @@ mod tests {
 
     use super::{ILLEGAL_SCORE, SftConfig, SftDataset, encode_position_line, generate_sft_dataset};
     use crate::action::NUM_ACTIONS;
+    use crate::history::{HISTORY_DIM, HISTORY_LEN};
     use crate::obs::{OBS_DIM, PRIV_OBS_DIM};
     use crate::rng::Rng;
     use crate::vec_env::EnvError;
@@ -928,6 +964,26 @@ mod tests {
             assert_eq!(data, threaded, "{seats} seats: four threads differ from one");
             let other = generate_sft_dataset(40, SftConfig { seed: 4, ..config }).unwrap();
             assert_ne!(data.obs, other.obs, "{seats} seats: another seed gives the same rows");
+            assert!(data.history.is_empty(), "no history unless asked");
+            let with = generate_sft_dataset(
+                40,
+                SftConfig {
+                    with_history: true,
+                    ..config
+                },
+            )
+            .unwrap();
+            assert_eq!(with.history.len(), 40 * HISTORY_LEN * HISTORY_DIM);
+            assert!(with.history.iter().all(|x| (0.0..=1.0).contains(x)), "history in 0..=1");
+            assert!(with.history.chunks(HISTORY_DIM).any(|token| token[0] > 0.0), "some turns recorded");
+            assert_eq!(
+                SftDataset {
+                    history: Vec::new(),
+                    ..with
+                },
+                data,
+                "{seats} seats: the history changes no row"
+            );
         }
         let sampled = SftConfig {
             depth: 2,

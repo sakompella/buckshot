@@ -116,7 +116,8 @@ pub fn seat_from(table: Table, me: Seat, offset: usize) -> Option<Seat> {
     seat_at(table, (position(table, me)? + offset) % seats)
 }
 
-fn direct(item: Item) -> Option<usize> {
+/// `item`'s index in [`DIRECT_ITEMS`].
+pub(crate) fn direct(item: Item) -> Option<usize> {
     DIRECT_ITEMS.iter().position(|direct| *direct == item)
 }
 

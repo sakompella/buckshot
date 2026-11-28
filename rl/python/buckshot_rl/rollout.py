@@ -20,6 +20,11 @@ stay open (their next decision is unknown) and are carried into the next
 rollout, trained when they close. Their `logprobs` come from the policy that
 acted, so PPO's ratio stays the true importance ratio.
 
+With `use_history=True` each row also keeps the decision's turn history
+(`history`, `HISTORY_LEN x HISTORY_DIM`), carried like the rest. It is
+stored as float16, which holds every value a token takes (multiples of 1/8
+in `[0, 1]`) exactly, at half the memory.
+
 Rows `0..MAX_SEATS` hold the transitions carried in, by seat; row
 `MAX_SEATS + t` holds the decisions of step `t`. An environment's row is
 empty where its decision belonged to a seat not recorded (a frozen opponent).
@@ -29,7 +34,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._native import MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM
+from ._native import HISTORY_DIM, HISTORY_LEN, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM
 
 _CARRIED = ("obs", "action_masks", "priv_obs", "actions", "logprobs", "values", "rewards")
 
@@ -37,10 +42,12 @@ _CARRIED = ("obs", "action_masks", "priv_obs", "actions", "logprobs", "values", 
 class RolloutRecorder:
     """The transitions of `num_envs` environments over rollouts of `num_steps` steps."""
 
-    def __init__(self, num_envs: int, num_steps: int) -> None:
+    def __init__(self, num_envs: int, num_steps: int, use_history: bool = False) -> None:
         self.num_envs = num_envs
         self.num_steps = num_steps
         shape = (MAX_SEATS + num_steps, num_envs)
+        self.history = np.zeros((*shape, HISTORY_LEN, HISTORY_DIM), np.float16) if use_history else None
+        self._carried = _CARRIED + (("history",) if use_history else ())
         self.obs = np.zeros((*shape, OBS_DIM), np.float32)
         self.action_masks = np.zeros((*shape, NUM_ACTIONS), np.uint8)
         self.priv_obs = np.zeros((*shape, PRIV_OBS_DIM), np.float32)
@@ -61,7 +68,7 @@ class RolloutRecorder:
         """Starts a rollout, carrying the open transitions into rows `0..MAX_SEATS`."""
         env, seat = np.nonzero(self.open_rows >= 0)
         rows = self.open_rows[env, seat]
-        carried = {name: getattr(self, name)[rows, env] for name in _CARRIED}
+        carried = {name: getattr(self, name)[rows, env] for name in self._carried}
         self.rewards.fill(0)
         self.dones.fill(False)
         self.next_values.fill(0)
@@ -82,14 +89,19 @@ class RolloutRecorder:
         logprobs: np.ndarray,
         values: np.ndarray,
         record: np.ndarray | None = None,
+        history: np.ndarray | None = None,
     ) -> None:
         """Records one decision per environment (where `record`), before the step.
+
+        `history` is needed exactly when the recorder was made with `use_history`.
 
         Closes the acting seat's previous transition with `values` as its
         next value, and opens a new one.
         """
         if self._step == self.num_steps:
             raise RuntimeError("the rollout is full: call finish, then begin")
+        if (history is None) != (self.history is None):
+            raise ValueError("history must be given exactly when the recorder uses it")
         row = MAX_SEATS + self._step
         self._step += 1
         env = np.arange(self.num_envs) if record is None else np.flatnonzero(record)
@@ -104,6 +116,8 @@ class RolloutRecorder:
         self.actions[row, env] = actions[env]
         self.logprobs[row, env] = logprobs[env]
         self.values[row, env] = values[env]
+        if self.history is not None:
+            self.history[row, env] = history[env]
 
     def observe(self, seat_rewards: np.ndarray, terminals: np.ndarray) -> None:
         """Takes the step's rewards, and closes every open transition of a finished match."""
@@ -149,7 +163,8 @@ class RolloutRecorder:
         """The closed transitions as flat arrays, with their advantages and returns."""
         advantages, returns = self.advantages(gamma, gae_lambda)
         closed = self.closed
-        return {
+        extra = {} if self.history is None else {"history": self.history[closed]}
+        return extra | {
             "obs": self.obs[closed],
             "action_masks": self.action_masks[closed],
             "priv_obs": self.priv_obs[closed],

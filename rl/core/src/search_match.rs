@@ -18,6 +18,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::action::{NUM_ACTIONS, decode_action, seat_at, write_legal_mask};
+use crate::history::{HISTORY_DIM, HISTORY_LEN, History};
 use crate::obs::{OBS_DIM, encode_obs};
 use crate::rng::Rng;
 use crate::sft::encode_position_line;
@@ -102,6 +103,7 @@ struct MatchEnv {
     state: State,
     stepper: Stepper,
     observer: Observer,
+    history: History,
     logs: [Vec<Heard>; MAX_SEATS],
     rng: Rng,
     menu: Option<Menu>,
@@ -126,6 +128,7 @@ impl MatchEnv {
             state: start(rules).state,
             stepper: Stepper::default(),
             observer: Observer::new(table),
+            history: History::default(),
             logs: Default::default(),
             rng: Rng::new(seed, block_id as u64),
             menu: None,
@@ -150,6 +153,8 @@ impl MatchEnv {
         self.stepper = Stepper::default();
         self.observer.reset();
         self.observer.observe(started.notes.as_slice());
+        self.history.reset();
+        self.history.observe(started.notes.as_slice());
         for log in &mut self.logs {
             log.clear();
         }
@@ -179,6 +184,7 @@ impl MatchEnv {
         }
         let notes = self.stepper.notes();
         self.observer.observe(notes);
+        self.history.observe(notes);
         for seat in shared.table.seats().iter() {
             self.logs[seat.index()].extend(hear(notes, seat));
         }
@@ -268,6 +274,9 @@ impl MatchEnv {
                         return Err(EnvError::Stuck(env));
                     };
                     let choice = self.engine_choice(shared, seat, &menu)?;
+                    if let Some(chosen) = menu.clamped(choice) {
+                        self.history.record(seat, chosen.to_move());
+                    }
                     self.answer(shared, env, choice)?;
                 }
                 _ => {
@@ -299,6 +308,9 @@ impl MatchEnv {
     fn step(&mut self, shared: &Shared, env: usize, choice: u32) -> Result<(), EnvError> {
         if self.done {
             return Ok(());
+        }
+        if let Some(chosen) = self.menu.as_ref().and_then(|menu| menu.clamped(choice)) {
+            self.history.record(self.policy_seat, chosen.to_move());
         }
         self.answer(shared, env, choice)?;
         self.advance(shared, env)
@@ -464,6 +476,20 @@ impl SearchMatchVec {
         Ok(self.snapshot())
     }
 
+    /// Each match's history (see [`crate::history`]) for its policy seat,
+    /// `num_matches * HISTORY_LEN * HISTORY_DIM` long, zeros for a finished match.
+    #[must_use]
+    pub fn history(&self) -> Vec<f32> {
+        const SIZE: usize = HISTORY_LEN * HISTORY_DIM;
+        let mut out = vec![0.0; self.envs.len() * SIZE];
+        for (env, chunk) in self.envs.iter().zip(out.as_chunks_mut::<SIZE>().0) {
+            if !env.done {
+                env.history.encode(self.shared.table, env.policy_seat, chunk);
+            }
+        }
+        out
+    }
+
     /// Match outcomes and engine diagnostics collected so far.
     #[must_use]
     pub fn results(&self) -> SearchResults {
@@ -485,6 +511,7 @@ impl SearchMatchVec {
 mod tests {
     use super::{SearchMatchConfig, SearchMatchVec};
     use crate::action::NUM_ACTIONS;
+    use crate::history::{HISTORY_DIM, HISTORY_LEN};
     use crate::obs::OBS_DIM;
     use crate::rng::Rng;
     use crate::vec_env::EnvError;
@@ -521,7 +548,12 @@ mod tests {
             assert_eq!(vec.num_matches(), 2 * usize::from(seats));
             let mut step = vec.reset(7).unwrap();
             let mut rng = Rng::new(19, 0);
+            let mut turns = 0;
             while vec.remaining() > 0 {
+                let history = vec.history();
+                assert_eq!(history.len(), vec.num_matches() * HISTORY_LEN * HISTORY_DIM);
+                assert!(history.iter().all(|x| (0.0..=1.0).contains(x)));
+                turns = turns.max(history.chunks(HISTORY_DIM).filter(|token| token[0] > 0.0).count());
                 assert_eq!(step.obs.len(), vec.num_matches() * OBS_DIM);
                 assert_eq!(step.action_masks.len(), vec.num_matches() * NUM_ACTIONS);
                 assert!(step.obs.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x)));
@@ -529,6 +561,8 @@ mod tests {
                 step = vec.step(&actions).unwrap();
             }
             assert!(step.active.iter().all(|a| *a == 0));
+            assert!(turns > vec.num_matches(), "the policy's histories grew");
+            assert!(vec.history().iter().all(|x| *x == 0.0), "finished matches have no history");
             vec.results()
         };
 

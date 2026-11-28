@@ -64,28 +64,32 @@ const CASH_SCALE: f32 = 225_000.0;
 const ITEM_SCALE: f32 = 8.0;
 
 /// Fills a buffer front to back.
-struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     out: &'a mut [f32],
     at: usize,
 }
 
-impl Writer<'_> {
-    fn put(&mut self, value: f32) {
+impl<'a> Writer<'a> {
+    pub(crate) fn new(out: &'a mut [f32]) -> Self {
+        Self { out, at: 0 }
+    }
+
+    pub(crate) fn put(&mut self, value: f32) {
         self.out[self.at] = value;
         self.at += 1;
     }
 
-    fn flag(&mut self, on: bool) {
+    pub(crate) fn flag(&mut self, on: bool) {
         self.put(if on { 1.0 } else { 0.0 });
     }
 
     #[expect(clippy::cast_precision_loss, reason = "small counts")]
-    fn scaled(&mut self, value: u32, scale: f32) {
+    pub(crate) fn scaled(&mut self, value: u32, scale: f32) {
         self.put(value as f32 / scale);
     }
 
     /// `size` flags, the `index`-th set (none for `None` or past the end).
-    fn one_hot(&mut self, index: Option<usize>, size: usize) {
+    pub(crate) fn one_hot(&mut self, index: Option<usize>, size: usize) {
         for i in 0..size {
             self.flag(index == Some(i));
         }
@@ -97,7 +101,7 @@ impl Writer<'_> {
         }
     }
 
-    fn finish(self, size: usize) {
+    pub(crate) fn finish(self, size: usize) {
         assert_eq!(self.at, size, "an observation filled its buffer");
     }
 }

@@ -13,7 +13,7 @@ import unittest
 
 import numpy as np
 
-from buckshot_rl import ACTION_NAMES, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, BuckshotVecEnv, NativeVecEnv
+from buckshot_rl import ACTION_NAMES, HISTORY_DIM, HISTORY_LEN, MAX_SEATS, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, BuckshotVecEnv, NativeVecEnv
 
 
 def play(env: BuckshotVecEnv, steps: int, seed: int = 0) -> list[tuple[np.ndarray, ...]]:
@@ -136,6 +136,31 @@ class Rollouts(unittest.TestCase):
                 returns[i] = 0
                 ended += 1
         self.assertGreater(ended, 0)
+
+
+class History(unittest.TestCase):
+    def test_the_history_is_optional_and_follows_each_match(self) -> None:
+        self.assertEqual((HISTORY_LEN, HISTORY_DIM), (64, 43))
+        plain = BuckshotVecEnv(4, seats=3, seed=2)
+        self.assertIsNone(plain.history)
+        self.assertNotIn("history", plain.info)
+        env = BuckshotVecEnv(4, seats=3, seed=2, with_history=True)
+        _, info = env.reset()
+        self.assertIs(info["history"], env.history)
+        self.assertEqual((env.history.shape, env.history.dtype), ((4, HISTORY_LEN, HISTORY_DIM), np.float32))
+        self.assertFalse(env.history.any(), "a match starts with no turn")
+        plain.reset()
+        rng, plain_rng = np.random.default_rng(1), np.random.default_rng(1)
+        turns = np.zeros(4, np.int64)
+        for _ in range(150):
+            _, _, terminals, _, _ = env.step(env.sample_legal_actions(rng))
+            plain.step(plain.sample_legal_actions(plain_rng))
+            np.testing.assert_array_equal(env.obs, plain.obs, "the history changes no other output")
+            turns = np.where(terminals == 1, 0, turns + 1)
+            np.testing.assert_array_equal(env.history[:, :, 0].sum(1), np.minimum(turns, HISTORY_LEN))
+            self.assertTrue(((env.history >= 0) & (env.history <= 1)).all())
+        with self.assertRaises(ValueError):
+            env._native.history_into(np.zeros((3, HISTORY_LEN, HISTORY_DIM), np.float32))
 
 
 class Throughput(unittest.TestCase):
