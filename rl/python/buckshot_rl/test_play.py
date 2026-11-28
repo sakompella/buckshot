@@ -1,0 +1,166 @@
+"""Tests of `NativePlayMatch` and `buckshot_rl.play` (the full match uses the PPO checkpoint when PyTorch and it are there)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from buckshot_rl._native import NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
+from buckshot_rl.play import DEFAULT_CHECKPOINT, Session, Settings, make_server
+
+HAVE_POLICY = importlib.util.find_spec("torch") is not None and Path(DEFAULT_CHECKPOINT).exists()
+SECRETS = {"glimpse", "clue", "no_clue"}
+
+
+class UniformBot:
+    """Every legal action equally likely, and no critic."""
+
+    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray) -> tuple[np.ndarray, float | None]:
+        return np.zeros(NUM_ACTIONS), None
+
+
+def random_legal(game: NativePlayMatch, rng: np.random.Generator) -> int:
+    _, mask, _ = game.actor_inputs()
+    return int(rng.choice(np.flatnonzero(mask)))
+
+
+class PlayMatchViews(unittest.TestCase):
+    def test_the_human_hears_only_its_own_secrets(self) -> None:
+        """Bots' glass and phone results never reach the human: its read of the gun is the public one
+        until it uses a glass or phone itself, and every secret in its log follows its own use."""
+        rng = np.random.default_rng(0)
+        bot_intel = 0
+        for seats in (2, 3, 4):
+            for seed in range(4):
+                game = NativePlayMatch(seats=seats, rounds=3, human_seat=seed % seats, seed=seed)
+                me = game.human_seat
+                told = False
+                while game.actor is not None:
+                    view = game.human_view()
+                    if not told:
+                        self.assertEqual(view["your_shells"], view["public_shells"])
+                    events = game.step_action(random_legal(game, rng))
+                    used = None
+                    for event in events:
+                        if event["kind"] == "loaded":
+                            told = False
+                        elif event["kind"] == "used":
+                            used = event
+                            if event["seat"] != me and event["item"] in ("glass", "phone"):
+                                bot_intel += 1
+                        elif event["kind"] in SECRETS:
+                            self.assertIsNotNone(used)
+                            self.assertEqual((used["seat"], used["item"]), (me, "glass" if event["kind"] == "glimpse" else "phone"))
+                            told = True
+        self.assertGreater(bot_intel, 10, "the bots used few glasses and phones")
+
+    def test_inputs_moves_and_errors(self) -> None:
+        game = NativePlayMatch(seats=3, rounds=1, human_seat=2, seed=5)
+        obs, mask, priv_obs = game.actor_inputs()
+        self.assertEqual((obs.shape, mask.shape, priv_obs.shape), ((OBS_DIM,), (NUM_ACTIONS,), (PRIV_OBS_DIM,)))
+        self.assertEqual([move["action"] for move in game.actor_moves()], list(np.flatnonzero(mask)))
+        with self.assertRaises(ValueError):
+            game.step_action(int(np.flatnonzero(mask == 0)[0]))
+        for bad in ({"seats": 5}, {"rounds": 0}, {"seats": 2, "human_seat": 2}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                NativePlayMatch(**bad)
+        spoiler = game.spoiler_state()
+        self.assertEqual(len(spoiler["gun"]), game.human_view()["shells_left"])
+
+
+class SessionPlay(unittest.TestCase):
+    def play_out(self, session: Session, rng: np.random.Generator) -> list[dict[str, Any]]:
+        steps = list(session.steps)
+        while not session.game.match_over:
+            moves = [move for group in session.game.human_view()["moves"] for move in group["moves"]]
+            steps += session.act(int(rng.choice([move["action"] for move in moves])))
+        return steps
+
+    def test_a_whole_match_against_the_bot(self) -> None:
+        if HAVE_POLICY:
+            from buckshot_rl.play import PolicyBot
+
+            bot: Any = PolicyBot(DEFAULT_CHECKPOINT)
+        else:
+            bot = UniformBot()
+        session = Session(bot, Settings(seats=2, rounds=3, seat=None, seed=12))
+        steps = self.play_out(session, np.random.default_rng(1))
+        view = session.game.human_view()
+        self.assertEqual(view["stage"], "match_over")
+        kinds = [event["kind"] for step in steps for event in step["events"]]
+        self.assertEqual(kinds.count("round_won"), 3)
+        self.assertEqual(kinds[-1], "match_concluded")
+        self.assertEqual(sum(player["cash"] for player in view["players"]), 70_000 + 75_000 + 80_000)
+        bot_steps = [step for step in steps if step["actor"] not in (None, session.game.human_seat)]
+        self.assertTrue(bot_steps)
+        for step in bot_steps:
+            top = step["brain"]["top"]
+            self.assertTrue(0 < len(top) <= 5)
+            self.assertAlmostEqual(sum(move["p"] for move in top), 1.0, delta=1.0 - top[0]["p"] + 1e-6)
+            if session.settings.greedy:
+                self.assertEqual(step["action"], top[0]["action"], "greedy plays the likeliest move")
+            if HAVE_POLICY:
+                self.assertTrue(0.0 <= step["brain"]["value"] <= 1.0)
+
+    def test_the_same_seed_replays_the_same_match(self) -> None:
+        def run() -> list[dict[str, Any]]:
+            session = Session(UniformBot(), Settings(seats=3, rounds=1, seat=1, greedy=False, temperature=0.5, seed=4))
+            return self.play_out(session, np.random.default_rng(2))
+
+        self.assertEqual(run(), run())
+
+
+class HttpApi(unittest.TestCase):
+    def setUp(self) -> None:
+        self.session = Session(UniformBot(), Settings(seats=2, rounds=1, seed=3))
+        self.server = make_server(self.session, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def call(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            self.assertEqual(response.status, 200)
+            raw = response.read()
+            return raw if path == "/" else json.loads(raw)
+
+    def test_new_state_act_round_trip(self) -> None:
+        self.assertIn(b"<title>", self.call("/"))
+        new = self.call("/api/new", {"seats": 2, "rounds": 1, "seat": 0, "seed": 8})
+        self.assertEqual((new["seed"], new["view"]["human"]), (8, 0))
+        self.assertTrue(all(step["brain"] is None for step in new["steps"]), "no brain unless asked")
+        state = self.call("/api/state?brain=1")
+        self.assertEqual(state["view"], new["view"])
+        self.assertEqual(len(state["steps"]), state["total_steps"])
+        while not state["view"]["match_over"]:
+            action = state["view"]["moves"][0]["moves"][0]["action"]
+            state = self.call("/api/act", {"action": action, "brain": True})
+            self.assertEqual(state["steps"][0]["actor"], 0)
+            self.assertTrue(all(step["brain"] for step in state["steps"][1:]))
+        self.assertEqual(state["view"]["moves"], [])
+        self.assertEqual(set(self.call("/api/spoiler")), {"gun", "health", "jam"})
+
+    def test_bad_requests_are_refused(self) -> None:
+        for path, body in (("/api/act", {"action": 99}), ("/api/act", {}), ("/api/new", {"seats": 7})):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.call(path, body)
+            self.assertEqual(caught.exception.code, 400, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

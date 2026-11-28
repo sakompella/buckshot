@@ -14,6 +14,8 @@ crate-type = ["cdylib"]
 buckshot-env.workspace = true
 numpy.workspace = true
 pyo3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 # PyO3's macros expand to unsafe code, so this crate cannot forbid it; all
 # the logic is in buckshot-env, which does.

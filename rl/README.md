@@ -20,10 +20,25 @@ lockfile, and none of them cover `rl/`.
 | `python/buckshot_rl/rollout.py` | `RolloutRecorder`: per-seat transitions and GAE for self-play (NumPy). |
 | `python/buckshot_rl/ppo.py` | Masked PPO trainer and `evaluate_vs_random` (`python -m buckshot_rl.ppo`). |
 | `python/buckshot_rl/sft.py` | Supervised fine-tuning on search-labelled decisions and `evaluate_regret` (`python -m buckshot_rl.sft`). |
+| `python/buckshot_rl/play.py` | Play a `BuckshotPolicy` checkpoint yourself: a local web table (`play.html`) or `--cli` (`python -m buckshot_rl.play`). |
 | `python/buckshot_rl/puffer.py` | `BuckshotPufferEnv` and `train_puffer` over PufferLib 3 (`python -m buckshot_rl.puffer`). |
 | `build.sh` | Builds `py/` in release and copies it to `python/buckshot_rl/_native.so`. |
 | `bench.py` | Steps per second under random legal actions. |
 | `pyproject.toml` | maturin metadata for a wheel of `py/` and `python/`. |
+
+## Play against a checkpoint
+
+```bash
+bash rl/build.sh
+PYTHONPATH=rl/python /path/to/venv-with-torch/bin/python -m buckshot_rl.play \
+  --checkpoint ppo-100m.pt            # then open http://127.0.0.1:8765
+# --cli for the terminal; --seats 2|3|4, --rounds 1|2|3, --seat 0..3|random,
+# --no-greedy --temperature T, --seed N, --host, --port
+```
+
+`NativePlayMatch` (`core/src/play.rs`) plays one match and keeps what the
+human may know apart: its view and log come from the human seat's `View`
+and its own secrets only; the hidden gun is a separate, opt-in spoiler.
 
 ## Build and test
 

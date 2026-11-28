@@ -83,6 +83,7 @@ dependencies = [
  "buckshot-rules",
  "buckshot-search",
  "rayon",
+ "serde",
  "thiserror",
 ]
 
@@ -93,6 +94,8 @@ dependencies = [
  "buckshot-env",
  "numpy",
  "pyo3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

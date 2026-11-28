@@ -2,7 +2,8 @@
 //! NumPy buffers the caller allocates once. Every call checks each buffer's
 //! dtype, shape and C order, then fills it in place with the GIL released.
 //! [`generate_sft_dataset`] returns the search-labelled decisions of
-//! [`buckshot_env::sft`] as new arrays.
+//! [`buckshot_env::sft`] as new arrays. `NativePlayMatch` is one match for a
+//! person against bots, its views as Python data.
 
 use buckshot_env::{
     ACTION_NAMES, EnvConfig, EnvError, MAX_SEATS, NUM_ACTIONS, OBS_DIM, Outputs, PRIV_OBS_DIM, RewardMode, SearchMatchConfig,
@@ -383,6 +384,111 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ACTION_NAMES", ACTION_NAMES.to_vec())?;
     m.add_class::<NativeVecEnv>()?;
     m.add_class::<NativeSearchMatchVec>()?;
+    m.add_class::<NativePlayMatch>()?;
     m.add_function(wrap_pyfunction!(generate_sft_dataset, m)?)?;
     Ok(())
+}
+
+use buckshot_env::{PlayConfig, PlayError, PlayMatch};
+
+type ActorInputs<'py> = (Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<f32>>);
+
+fn play_error(error: &PlayError) -> PyErr {
+    PyValueError::new_err(error.to_string())
+}
+
+/// `value` as Python data, through JSON.
+fn to_py<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bound<'py, PyAny>> {
+    let text = serde_json::to_string(value).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+/// One match for a person against bots (see `buckshot_env::play`). Seats
+/// are table positions; the caller plays every seat's moves, the human's and
+/// the bots', with `step_action`.
+#[pyclass(module = "buckshot_rl._native")]
+struct NativePlayMatch {
+    game: PlayMatch,
+}
+
+#[pymethods]
+impl NativePlayMatch {
+    #[new]
+    #[pyo3(signature = (seats = 2, rounds = 3, human_seat = 0, seed = 0))]
+    fn new(seats: u8, rounds: u8, human_seat: u8, seed: u64) -> PyResult<Self> {
+        let config = PlayConfig {
+            seats,
+            rounds,
+            human_seat,
+            seed,
+        };
+        let game = PlayMatch::new(config).map_err(|error| play_error(&error))?;
+        Ok(Self { game })
+    }
+
+    #[getter]
+    fn seats(&self) -> usize {
+        self.game.seats()
+    }
+
+    #[getter]
+    fn rounds(&self) -> u32 {
+        self.game.rounds()
+    }
+
+    #[getter]
+    fn human_seat(&self) -> usize {
+        self.game.human_seat()
+    }
+
+    /// The table position whose move it is, `None` once the match is over.
+    #[getter]
+    fn actor(&self) -> Option<usize> {
+        self.game.actor()
+    }
+
+    #[getter]
+    fn match_over(&self) -> bool {
+        self.game.match_over()
+    }
+
+    /// Plays `action` for the acting seat and returns the log lines it added.
+    /// Raises `ValueError` for an action off the actor's menu or a finished match.
+    fn step_action<'py>(&mut self, py: Python<'py>, action: usize) -> PyResult<Bound<'py, PyAny>> {
+        let events = self.game.step_action(action).map_err(|error| play_error(&error))?;
+        to_py(py, &events)
+    }
+
+    /// The human's whole log: public events and its own secrets.
+    fn events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_py(py, &self.game.events())
+    }
+
+    /// What the human seat may know now.
+    fn human_view<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_py(py, &self.game.human_view())
+    }
+
+    /// The hidden state: the gun's shells, true health and jammers.
+    fn spoiler_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_py(py, &self.game.spoiler_state())
+    }
+
+    /// The acting seat's legal actions, labelled from its side of the table.
+    fn actor_moves<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_py(py, &self.game.actor_moves())
+    }
+
+    /// The acting seat's `(obs, action_mask, priv_obs)`, for a policy.
+    fn actor_inputs<'py>(&self, py: Python<'py>) -> PyResult<ActorInputs<'py>> {
+        let (mut obs, mut mask, mut priv_obs) = (vec![0.0; OBS_DIM], vec![0; NUM_ACTIONS], vec![0.0; PRIV_OBS_DIM]);
+        self.game
+            .write_actor_inputs(&mut obs, &mut mask, &mut priv_obs)
+            .map_err(|error| play_error(&error))?;
+        Ok((
+            PyArray1::from_vec(py, obs),
+            PyArray1::from_vec(py, mask),
+            PyArray1::from_vec(py, priv_obs),
+        ))
+    }
 }

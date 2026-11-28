@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buckshot · vs the policy</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #0b0d0c;
+  --felt: #121815;
+  --panel: #171d1a;
+  --panel-2: #1d2420;
+  --line: #2a332e;
+  --text: #e4e0d4;
+  --dim: #8b9389;
+  --brass: #d6a54a;
+  --live: #e2473a;
+  --blank: #5f9ed8;
+  --heal: #6cc07a;
+  --secret: #b38cf0;
+  --radius: 10px;
+  --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(ellipse at 50% -20%, #1a231e 0%, var(--bg) 60%) fixed;
+  color: var(--text); font: 14px/1.45 var(--sans);
+}
+button { font: inherit; color: inherit; }
+header {
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  padding: 12px 20px; border-bottom: 1px solid var(--line); background: rgba(11, 13, 12, .85);
+  position: sticky; top: 0; z-index: 5; backdrop-filter: blur(6px);
+}
+.brand { font: 600 20px/1 var(--serif); letter-spacing: .18em; color: var(--brass); }
+.brand small { display: block; font: 500 10px/1.6 var(--sans); letter-spacing: .12em; color: var(--dim); }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px;
+  background: var(--panel); font-size: 12px; color: var(--dim); white-space: nowrap;
+}
+.chip b { color: var(--text); font-weight: 600; }
+.chip.warn { border-color: var(--live); color: var(--live); }
+.chip.you b { color: var(--brass); }
+.spacer { flex: 1; }
+.btn {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s;
+}
+.btn:hover:not(:disabled) { border-color: var(--brass); }
+.btn:disabled { opacity: .35; cursor: default; }
+.btn.on { border-color: var(--brass); color: var(--brass); }
+main {
+  display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px;
+  padding: 18px 20px; max-width: 1400px; margin: 0 auto;
+}
+@media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+.table { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.opponents { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.card {
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; position: relative;
+  transition: border-color .2s, box-shadow .2s;
+}
+.card.turn { border-color: var(--brass); box-shadow: 0 0 0 1px var(--brass), 0 0 24px rgba(214, 165, 74, .15); }
+.card.out { opacity: .5; }
+.card.hit { animation: hit .7s; }
+.card.miss { animation: miss .7s; }
+@keyframes hit { 0%, 100% { background: var(--panel); } 25% { background: #4a1612; } }
+@keyframes miss { 0%, 100% { background: var(--panel); } 25% { background: #13283d; } }
+.who { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.who h3 { margin: 0; font: 600 16px/1.2 var(--serif); letter-spacing: .04em; }
+.who .cash { font: 13px var(--mono); color: var(--brass); }
+.tag { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
+.hp { display: flex; gap: 3px; margin: 8px 0 6px; font-size: 17px; letter-spacing: 1px; }
+.hp .full { color: var(--live); }
+.hp .empty { color: #3a3f3c; }
+.hp .unknown { color: var(--dim); }
+.status { display: flex; gap: 6px; flex-wrap: wrap; min-height: 20px; }
+.badge {
+  font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--dim);
+}
+.badge.jam { color: #f0b35a; border-color: #6b5022; }
+.badge.case { color: var(--secret); border-color: #4c3a6e; }
+.items { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.item {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 8px 2px 6px;
+  background: #0f1412; border: 1px solid var(--line); border-radius: 6px;
+}
+.item i { width: 7px; height: 7px; border-radius: 50%; }
+.last { margin-top: 8px; font-size: 12px; color: var(--dim); min-height: 18px; }
+.last b { color: var(--text); font-weight: 500; }
+.gun {
+  background: var(--felt); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px;
+}
+.gun-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gun-head h2 { margin: 0; font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .14em; color: var(--dim); }
+.shells { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.shell {
+  width: 58px; height: 84px; border-radius: 8px 8px 4px 4px; position: relative;
+  border: 1px solid var(--line); background: #1b211e; display: flex; flex-direction: column;
+  align-items: center; justify-content: flex-end; padding-bottom: 8px; font: 12px var(--mono);
+}
+.shell::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 18px;
+  background: linear-gradient(180deg, #a5823a, #6d5422); border-radius: 0 0 4px 4px; opacity: .8;
+}
+.shell span { position: relative; z-index: 1; margin-bottom: 14px; }
+.shell .pos { position: absolute; top: 6px; font-size: 10px; color: var(--dim); }
+.shell.live { background: linear-gradient(180deg, #8c2a22, #5d1913); border-color: var(--live); }
+.shell.blank { background: linear-gradient(180deg, #2b5378, #1a3550); border-color: var(--blank); }
+.shell.chamber { outline: 2px solid var(--brass); outline-offset: 2px; }
+.shell .inv { position: absolute; top: 20px; font-size: 11px; color: var(--brass); }
+.spoiler-row { margin-top: 10px; font: 12px var(--mono); color: var(--secret); }
+.banner {
+  min-height: 46px; display: flex; align-items: center; justify-content: center; text-align: center;
+  font: 600 18px/1.3 var(--serif); letter-spacing: .03em; padding: 6px 12px;
+  border-radius: var(--radius); background: #0f1311; border: 1px dashed var(--line);
+}
+.banner.live { color: var(--live); border-color: var(--live); }
+.banner.blank { color: var(--blank); border-color: var(--blank); }
+.banner.gold { color: var(--brass); border-color: var(--brass); }
+.moves { display: grid; gap: 10px; }
+.group h4 { margin: 0 0 6px; font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .12em; color: var(--dim); }
+.group div { display: flex; flex-wrap: wrap; gap: 8px; }
+.move { padding: 9px 14px; border-radius: 8px; border: 1px solid var(--line); background: #222a25; cursor: pointer; }
+.move:hover:not(:disabled) { border-color: var(--brass); background: #2a3129; }
+.move.shoot { border-color: #5a2a25; }
+.move.shoot:hover:not(:disabled) { border-color: var(--live); background: #3a1d1a; }
+.move:disabled { opacity: .35; cursor: default; }
+.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between; padding: 10px 14px;
+  border-bottom: 1px solid var(--line); font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: .12em; color: var(--dim);
+}
+.log { height: 52vh; min-height: 260px; overflow-y: auto; padding: 8px 14px 14px; font: 12.5px/1.5 var(--mono); }
+.step { padding: 6px 0; border-bottom: 1px solid #1f2622; }
+.step .head { color: var(--text); font-weight: 600; }
+.step .head .actor { color: var(--brass); }
+.step .head .actor.you { color: var(--heal); }
+.ev { color: var(--dim); padding-left: 12px; }
+.ev.fired.live { color: var(--live); }
+.ev.fired.blank { color: var(--blank); }
+.ev.round_won, .ev.match_concluded { color: var(--brass); font-weight: 600; }
+.ev.glimpse, .ev.clue, .ev.no_clue { color: var(--secret); }
+.ev.healed { color: var(--heal); }
+.ev.loaded, .ev.round_began { color: var(--text); }
+.ev.minor { opacity: .55; }
+.study { padding: 12px 14px; display: grid; gap: 12px; }
+.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; color: var(--dim); }
+.toggle input { accent-color: var(--brass); }
+.bars { display: grid; gap: 5px; }
+.bar { display: grid; grid-template-columns: 1fr 52px; gap: 8px; align-items: center; font-size: 12px; }
+.bar .fill { height: 20px; border-radius: 4px; background: #232b26; position: relative; overflow: hidden; }
+.bar .fill i { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, #6d5422, var(--brass)); }
+.bar .fill span { position: relative; padding-left: 7px; line-height: 20px; white-space: nowrap; }
+.bar .num { text-align: right; font-family: var(--mono); }
+.meter { height: 10px; background: #232b26; border-radius: 5px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--live), var(--brass), var(--heal)); }
+.muted { color: var(--dim); font-size: 12px; }
+dialog {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px;
+  padding: 20px 22px; width: min(420px, 92vw);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .6); }
+dialog h2 { margin: 0 0 14px; font: 600 18px var(--serif); letter-spacing: .06em; }
+.form { display: grid; grid-template-columns: 120px 1fr; gap: 10px 12px; align-items: center; }
+.form select, .form input[type=number], .form input[type=text] {
+  background: #0f1412; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit;
+}
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.over { text-align: center; }
+.over .big { font: 600 26px var(--serif); color: var(--brass); margin: 6px 0 12px; }
+.error { color: var(--live); font-size: 12px; min-height: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">BUCKSHOT<small>YOU VS THE POLICY</small></div>
+  <div class="chips" id="chips"></div>
+  <div class="spacer"></div>
+  <button class="btn" id="study-btn" title="Show the AI brain and spoiler tools">Study</button>
+  <button class="btn" id="new-btn">New match</button>
+</header>
+
+<main>
+  <section class="table">
+    <div class="opponents" id="opponents"></div>
+    <div class="gun">
+      <div class="gun-head">
+        <h2>The shotgun · your read</h2>
+        <div class="chips" id="gun-chips"></div>
+      </div>
+      <div class="shells" id="shells"></div>
+      <div class="spoiler-row" id="spoiler-row" hidden></div>
+    </div>
+    <div class="banner" id="banner">Loading…</div>
+    <div class="card" id="me"></div>
+    <div class="moves" id="moves"></div>
+    <div class="error" id="error"></div>
+  </section>
+
+  <aside class="side">
+    <div class="panel" id="study" hidden>
+      <div class="panel-head">Study</div>
+      <div class="study">
+        <label class="toggle"><input type="checkbox" id="opt-brain"> AI move probabilities and critic value</label>
+        <label class="toggle"><input type="checkbox" id="opt-reveal"> Reveal hidden chamber (spoiler)</label>
+        <div id="brain"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <span>Play by play</span>
+        <label class="toggle"><input type="checkbox" id="opt-minor"> all lines</label>
+      </div>
+      <div class="log" id="log"></div>
+    </div>
+  </aside>
+</main>
+
+<dialog id="new-dialog">
+  <h2>New match</h2>
+  <form class="form" id="new-form" method="dialog">
+    <label for="f-seats">Players</label>
+    <select id="f-seats" name="seats"><option>2</option><option>3</option><option>4</option></select>
+    <label for="f-rounds">Rounds</label>
+    <select id="f-rounds" name="rounds"><option>1</option><option>2</option><option selected>3</option></select>
+    <label for="f-seat">Your seat</label>
+    <select id="f-seat" name="seat"></select>
+    <label for="f-greedy">Bot play</label>
+    <select id="f-greedy" name="greedy"><option value="1">Greedy (best move)</option><option value="0">Sampled</option></select>
+    <label for="f-temp">Temperature</label>
+    <input id="f-temp" name="temperature" type="number" min="0.05" step="0.05" value="1">
+    <label for="f-seed">Seed</label>
+    <input id="f-seed" name="seed" type="text" placeholder="random">
+  </form>
+  <div class="error" id="new-error"></div>
+  <div class="actions">
+    <button class="btn" id="new-cancel">Cancel</button>
+    <button class="btn on" id="new-start">Deal</button>
+  </div>
+</dialog>
+
+<dialog id="over-dialog" class="over">
+  <div class="tag">Match over</div>
+  <div class="big" id="over-title"></div>
+  <div id="over-body"></div>
+  <div class="actions" style="justify-content:center">
+    <button class="btn" id="over-close">Look at the table</button>
+    <button class="btn on" id="over-again">Play again</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+// [color, name, what it does]
+const ITEMS = {
+  saw: ["#e2473a", "Handsaw", "The next shot does double damage."],
+  glass: ["#5f9ed8", "Magnifying glass", "Shows you the shell in the chamber."],
+  jammer: ["#f0b35a", "Jammer", "Pick a player; they skip their next turn."],
+  cigarettes: ["#6cc07a", "Cigarettes", "Gives back one charge."],
+  beer: ["#d6a54a", "Beer", "Racks the chambered shell out of the gun."],
+  phone: ["#b38cf0", "Burner phone", "Tells you about one shell further down."],
+  inverter: ["#4fc1c9", "Inverter", "Flips the chambered shell between live and blank."],
+  adrenaline: ["#ef6fa3", "Adrenaline", "Take an item from another player and use it at once."],
+  remote: ["#a9b4ad", "Remote", "Reverses the turn order."],
+};
+const GROUPS = { shoot: "Shoot", use: "Use an item", jam: "Jam", steal: "Steal with adrenaline", steal_jam: "Steal a jammer and jam" };
+const STEP_PAUSE = 650, EVENT_PAUSE = 420, SHOT_PAUSE = 900;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const money = (n) => "$" + n.toLocaleString("en-US");
+const pct = (p) => (100 * p).toFixed(p < 0.1 && p > 0 ? 1 : 0) + "%";
+
+const prefs = JSON.parse(localStorage.getItem("buckshot-prefs") || "{}");
+const opts = { study: !!prefs.study, brain: !!prefs.brain, reveal: !!prefs.reveal, minor: !!prefs.minor };
+const savePrefs = () => localStorage.setItem("buckshot-prefs", JSON.stringify(opts));
+
+let state = null;        // the last payload
+let steps = [];          // every step of the match, in order
+let busy = false;
+let lastMove = {};       // position -> label of its last move
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function nameOf(pos) { return pos == null ? "Table" : state.view.players[pos].name; }
+
+function hearts(health, top) {
+  const box = el("div", "hp");
+  if (health == null) { box.append(el("span", "unknown", "? ".repeat(top).trim())); box.title = "Hidden while jammed"; return box; }
+  for (let i = 0; i < Math.max(top, health); i++) box.append(el("span", i < health ? "full" : "empty", i < health ? "♥" : "♡"));
+  return box;
+}
+
+function playerCard(card, p, view) {
+  card.replaceChildren();
+  card.className = "card" + (view.turn === p.position ? " turn" : "") + (p.alive ? "" : " out");
+  card.dataset.pos = p.position;
+  const who = el("div", "who");
+  const title = el("div");
+  title.append(el("h3", null, p.is_human ? "You" : p.name));
+  title.append(el("div", "tag", p.is_human ? "Player " + String.fromCharCode(65 + p.position) + " · you" : "Policy bot"));
+  who.append(title, el("div", "cash", money(p.cash)));
+  card.append(who, hearts(p.health, view.round_health));
+  const status = el("div", "status");
+  if (!p.alive) status.append(el("span", "badge", "Out this round"));
+  if (p.jam === "jammed") status.append(el("span", "badge jam", "Jammed · skips next turn"));
+  if (p.jam === "skipped") status.append(el("span", "badge jam", "Jammed · turn lost"));
+  if (p.briefcase === "grabbing") status.append(el("span", "badge case", "Grabbing items"));
+  if (p.briefcase === "holding") status.append(el("span", "badge case", "Holding " + ITEMS[p.holding][1].toLowerCase()));
+  card.append(status);
+  const items = el("div", "items");
+  if (!p.items.length) items.append(el("span", "muted", "No items"));
+  for (const key of p.items) {
+    const [color, label, note] = ITEMS[key];
+    const chip = el("span", "item"); chip.title = note;
+    const dot = el("i"); dot.style.background = color;
+    chip.append(dot, document.createTextNode(label));
+    items.append(chip);
+  }
+  card.append(items);
+  if (!p.is_human) {
+    const last = el("div", "last");
+    if (lastMove[p.position]) { last.append("Last move: "); last.append(el("b", null, lastMove[p.position])); }
+    card.append(last);
+  }
+}
+
+function renderShells(view) {
+  const box = $("shells"); box.replaceChildren();
+  const read = view.your_shells;
+  if (!read.shells.length) box.append(el("span", "muted", view.match_over ? "The match is over." : "The gun is empty."));
+  read.shells.forEach((s, i) => {
+    const shell = el("div", "shell" + (s.known ? " " + s.known : "") + (i === 0 ? " chamber" : ""));
+    shell.append(el("div", "pos", i === 0 ? "chamber" : "#" + (i + 1)));
+    if (s.inverted) shell.append(el("div", "inv", "⇅ inv"));
+    shell.append(el("span", null, s.known ? s.known.toUpperCase() : s.p_live == null ? "?" : pct(s.p_live)));
+    shell.title = s.known ? "You know this shell" : s.p_live == null ? "Unknown" : `${pct(s.p_live)} chance it fires live`;
+    box.append(shell);
+  });
+  const chips = $("gun-chips"); chips.replaceChildren();
+  chips.append(chip("Loaded", `${view.load_live} live · ${view.load_blank} blank`));
+  chips.append(chip("Left", String(view.shells_left)));
+  if (read.expected_live != null) chips.append(chip("Live left ≈", read.expected_live.toFixed(1)));
+  if (view.sawed) chips.append(chip("", "SAWED · double damage", "warn"));
+}
+
+function chip(label, value, cls) {
+  const c = el("span", "chip" + (cls ? " " + cls : ""));
+  if (label) c.append(label + " ");
+  c.append(el("b", null, value));
+  return c;
+}
+
+function renderHeader(view) {
+  const chips = $("chips"); chips.replaceChildren();
+  chips.append(chip("Round", `${view.round + 1}/${view.rounds}`));
+  for (const p of view.players) chips.append(chip(p.is_human ? "You" : p.name, money(p.cash), p.is_human ? "you" : ""));
+  chips.append(chip("Order", view.clockwise ? "↻ clockwise" : "↺ counter"));
+  chips.append(chip("Seed", String(state.seed)));
+}
+
+function renderMoves(view) {
+  const box = $("moves"); box.replaceChildren();
+  if (busy) return;
+  for (const group of view.moves) {
+    const g = el("div", "group");
+    g.append(el("h4", null, GROUPS[group.category] || group.category));
+    const row = el("div");
+    for (const mv of group.moves) {
+      const b = el("button", "move " + group.category, mv.label);
+      const item = Object.keys(ITEMS).find((k) => mv.category === "use" && mv.label.toLowerCase().endsWith(ITEMS[k][1].toLowerCase()));
+      if (item) b.title = ITEMS[item][2];
+      b.onclick = () => act(mv.action);
+      row.append(b);
+    }
+    g.append(row);
+    box.append(g);
+  }
+}
+
+function render() {
+  const view = state.view;
+  renderHeader(view);
+  const opp = $("opponents"); opp.replaceChildren();
+  for (const p of view.players) {
+    if (p.is_human) playerCard($("me"), p, view);
+    else { const c = el("div"); playerCard(c, p, view); opp.append(c); }
+  }
+  renderShells(view);
+  renderMoves(view);
+  if (!busy) {
+    if (view.match_over) setBanner("Match over.", "gold");
+    else if (view.your_turn) setBanner("Your move.", "gold");
+    else setBanner(nameOf(view.turn) + " to move…");
+  }
+  renderStudy();
+}
+
+function setBanner(text, cls) { const b = $("banner"); b.textContent = text; b.className = "banner" + (cls ? " " + cls : ""); }
+
+function lastBrain() {
+  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].brain) return steps[i];
+  return null;
+}
+
+async function renderStudy() {
+  $("study").hidden = !opts.study;
+  $("study-btn").classList.toggle("on", opts.study);
+  $("opt-brain").checked = opts.brain;
+  $("opt-reveal").checked = opts.reveal;
+  const box = $("brain"); box.replaceChildren();
+  if (opts.study && opts.brain) {
+    const step = lastBrain();
+    if (!step) box.append(el("div", "muted", "No bot move yet."));
+    else {
+      box.append(el("div", "muted", `${nameOf(step.actor)}'s last decision (policy softmax over legal moves):`));
+      const bars = el("div", "bars");
+      for (const m of step.brain.top) {
+        const bar = el("div", "bar"), fill = el("div", "fill"), i = el("i");
+        i.style.width = (100 * m.p).toFixed(1) + "%";
+        fill.append(i, el("span", null, (m.action === step.action ? "▶ " : "") + m.label));
+        bar.append(fill, el("div", "num", pct(m.p)));
+        bars.append(bar);
+      }
+      box.append(bars);
+      if (step.brain.value != null) {
+        box.append(el("div", "muted", `Critic: ${nameOf(step.actor)} expects ${pct(step.brain.value)} of the match (reads hidden state).`));
+        const meter = el("div", "meter"), fill = el("i");
+        fill.style.width = (100 * step.brain.value).toFixed(1) + "%";
+        meter.append(fill); box.append(meter);
+      }
+    }
+  }
+  const row = $("spoiler-row");
+  row.hidden = !(opts.study && opts.reveal);
+  if (!row.hidden) {
+    const spoiler = await api("/api/spoiler");
+    row.textContent = "Hidden chamber: " + (spoiler.gun.map((s) => s.toUpperCase()).join(" · ") || "empty") +
+      "   ·   true health: " + spoiler.health.map((h, i) => `${nameOf(i)} ${h}`).join(", ");
+  }
+}
+
+function stepHead(step) {
+  const head = el("div", "head");
+  if (step.actor == null) { head.append(step.label); return head; }
+  const human = state.view.players[step.actor].is_human;
+  head.append(el("span", "actor" + (human ? " you" : ""), nameOf(step.actor)), ": " + step.label);
+  if (opts.brain && step.brain) head.append(el("span", "muted", `  (${pct(step.brain.top.find((m) => m.action === step.action)?.p ?? 0)})`));
+  return head;
+}
+
+function eventLine(ev) {
+  return el("div", `ev ${ev.kind} ${ev.shell || ""}${ev.minor ? " minor" : ""}`, ev.text);
+}
+
+function logStep(step) {
+  const box = el("div", "step");
+  box.append(stepHead(step));
+  $("log").append(box);
+  return box;
+}
+
+function renderLog() {
+  const log = $("log"); log.replaceChildren();
+  for (const step of steps) {
+    const box = logStep(step);
+    for (const ev of step.events) if (opts.minor || !ev.minor) box.append(eventLine(ev));
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function applyEvent(ev) {
+  const view = state.view;
+  const card = (pos) => document.querySelector(`.card[data-pos="${pos}"]`);
+  const flash = (pos, cls) => { const c = card(pos); if (!c) return; c.classList.remove("hit", "miss"); void c.offsetWidth; c.classList.add(cls); };
+  if (ev.kind === "fired") {
+    setBanner(ev.text, ev.shell);
+    flash(ev.target, ev.shell === "live" ? "hit" : "miss");
+    const c = card(ev.target);
+    if (c) c.querySelector(".hp")?.replaceWith(hearts(ev.health, view.round_health));
+  } else if (ev.kind === "healed") {
+    const c = card(ev.seat); if (c) c.querySelector(".hp")?.replaceWith(hearts(ev.health, view.round_health));
+    setBanner(ev.text);
+  } else if (["round_won", "match_concluded"].includes(ev.kind)) setBanner(ev.text, "gold");
+  else if (["used", "ejected", "inverted", "jam_applied", "loaded", "round_began", "glimpse", "clue", "direction_flipped", "turn_skipped", "died"].includes(ev.kind)) setBanner(ev.text);
+}
+
+async function playSteps(newSteps, animate) {
+  busy = true;
+  renderMoves(state.view);
+  const log = $("log");
+  for (const step of newSteps) {
+    steps.push(step);
+    const bot = step.actor != null && !state.view.players[step.actor].is_human;
+    if (animate && bot) { setBanner(`${nameOf(step.actor)} is thinking…`); await sleep(STEP_PAUSE); }
+    if (step.actor != null) {
+      document.querySelectorAll(".card[data-pos]").forEach((c) => c.classList.toggle("turn", c.dataset.pos === String(step.actor)));
+      lastMove[step.actor] = step.label;
+      if (animate && bot) setBanner(`${nameOf(step.actor)}: ${step.label}`);
+    }
+    const box = logStep(step);
+    log.scrollTop = log.scrollHeight;
+    for (const ev of step.events) {
+      if (!opts.minor && ev.minor) continue;
+      box.append(eventLine(ev));
+      log.scrollTop = log.scrollHeight;
+      if (animate) { applyEvent(ev); await sleep(ev.kind === "fired" ? SHOT_PAUSE : ev.kind === "round_won" ? SHOT_PAUSE * 2 : EVENT_PAUSE); }
+    }
+    if (animate && opts.brain) renderStudy();
+  }
+  busy = false;
+  render();
+  if (state.view.match_over && animate) showOver();
+}
+
+function showOver() {
+  const ranked = [...state.view.players].sort((a, b) => b.cash - a.cash);
+  const best = ranked[0].cash, winners = ranked.filter((p) => p.cash === best);
+  const you = winners.some((p) => p.is_human);
+  $("over-title").textContent = winners.length > 1 ? "A tie" : you ? "You win" : `${winners[0].name} wins`;
+  const body = $("over-body"); body.replaceChildren();
+  for (const p of ranked) body.append(el("div", null, `${p.is_human ? "You" : p.name}: ${money(p.cash)}`));
+  $("over-dialog").showModal();
+}
+
+async function act(action) {
+  if (busy) return;
+  $("error").textContent = "";
+  busy = true; renderMoves(state.view);
+  try {
+    const data = await api("/api/act", { action, brain: opts.brain });
+    state = data;
+    await playSteps(data.steps, true);
+  } catch (e) { $("error").textContent = e.message; busy = false; render(); }
+}
+
+async function load() {
+  state = await api("/api/state" + (opts.brain ? "?brain=1" : ""));
+  steps = []; lastMove = {};
+  $("log").replaceChildren();
+  await playSteps(state.steps, false);
+}
+
+function fillSeatOptions(seats, selected) {
+  const sel = $("f-seat"); sel.replaceChildren();
+  sel.append(new Option("Random", "random"));
+  for (let i = 0; i < seats; i++) sel.append(new Option(`Player ${String.fromCharCode(65 + i)} (position ${i + 1})`, String(i)));
+  sel.value = selected;
+}
+
+function openNew() {
+  const s = state.settings;
+  $("f-seats").value = String(s.seats);
+  $("f-rounds").value = String(s.rounds);
+  fillSeatOptions(s.seats, s.seat == null ? "random" : String(s.seat));
+  $("f-greedy").value = s.greedy ? "1" : "0";
+  $("f-temp").value = s.temperature;
+  $("f-seed").value = "";
+  $("new-error").textContent = "";
+  $("new-dialog").showModal();
+}
+
+async function startNew(body) {
+  const data = await api("/api/new", { ...body, brain: opts.brain });
+  state = data; steps = []; lastMove = {};
+  $("log").replaceChildren();
+  await playSteps(data.steps, true);
+}
+
+$("f-seats").onchange = () => fillSeatOptions(Number($("f-seats").value), "random");
+$("new-btn").onclick = () => !busy && openNew();
+$("new-cancel").onclick = () => $("new-dialog").close();
+$("new-start").onclick = async () => {
+  const seed = $("f-seed").value.trim();
+  try {
+    $("new-dialog").close();
+    await startNew({
+      seats: Number($("f-seats").value), rounds: Number($("f-rounds").value), seat: $("f-seat").value,
+      greedy: $("f-greedy").value === "1", temperature: Number($("f-temp").value), seed: seed === "" ? null : seed,
+    });
+  } catch (e) { $("new-dialog").showModal(); $("new-error").textContent = e.message; }
+};
+$("over-close").onclick = () => $("over-dialog").close();
+$("over-again").onclick = async () => {
+  $("over-dialog").close();
+  const s = state.settings;
+  await startNew({ seats: s.seats, rounds: s.rounds, seat: s.seat == null ? "random" : s.seat, greedy: s.greedy, temperature: s.temperature, seed: null });
+};
+$("study-btn").onclick = () => { opts.study = !opts.study; savePrefs(); renderStudy(); };
+$("opt-brain").onchange = async (e) => { opts.brain = e.target.checked; savePrefs(); if (!busy) await load(); };
+$("opt-reveal").onchange = (e) => { opts.reveal = e.target.checked; savePrefs(); renderStudy(); };
+$("opt-minor").checked = opts.minor;
+$("opt-minor").onchange = (e) => { opts.minor = e.target.checked; savePrefs(); renderLog(); };
+
+load().catch((e) => { $("error").textContent = e.message; });
+</script>
+</body>
+</html>
