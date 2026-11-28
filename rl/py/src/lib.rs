@@ -524,4 +524,12 @@ impl NativePlayMatch {
             PyArray1::from_vec(py, priv_obs),
         ))
     }
+
+    /// The acting seat's turn history, float32 `(HISTORY_LEN, HISTORY_DIM)`:
+    /// the moves played and the public events, never a seat's secrets.
+    fn actor_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let mut history = vec![0.0; HISTORY_LEN * HISTORY_DIM];
+        self.game.write_actor_history(&mut history).map_err(|error| play_error(&error))?;
+        PyArray1::from_vec(py, history).reshape([HISTORY_LEN, HISTORY_DIM])
+    }
 }

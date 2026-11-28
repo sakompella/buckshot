@@ -1,4 +1,4 @@
-"""Play Buckshot Roulette against a trained `BuckshotPolicy`, in the browser or the terminal.
+"""Play Buckshot Roulette against a trained policy, in the browser or the terminal.
 
     python -m buckshot_rl.play                    # a web table at http://127.0.0.1:8765
     python -m buckshot_rl.play --cli              # the same match in the terminal
@@ -7,7 +7,10 @@ The rules are `NativePlayMatch` (Rust): it answers every draw and stops at
 each move, the human's and the bots' alike. A `Session` plays the bots'
 moves with the policy until it is the human's turn again, and keeps each
 move as a step: who moved, the move, the log lines it led to, and the bot's
-policy over its legal moves and the critic's value ("brain").
+policy over its legal moves and the critic's value ("brain"). Any checkpoint
+`load_checkpoint` reads plays: a `BuckshotPolicy` (`mlp`) or an
+`EntityHistoryPolicy` (`entity_history`), which also reads the acting seat's
+turn history.
 
 What the human may not know stays out of the default payloads: the brain
 (the critic reads the hidden state) only comes with `brain=1`, and the
@@ -40,13 +43,18 @@ TOP_MOVES = 5
 
 
 class Bot(Protocol):
-    """Scores a decision: masked logits over every action, and the critic's value (or None)."""
+    """Scores a decision: masked logits over every action, and the critic's value (or None).
 
-    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray) -> tuple[np.ndarray, float | None]: ...
+    `model` names it for the player: its `arch` and its `checkpoint` file name (or None).
+    """
+
+    model: dict[str, str | None]
+
+    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray, history: np.ndarray) -> tuple[np.ndarray, float | None]: ...
 
 
 class PolicyBot:
-    """A `BuckshotPolicy` checkpoint, on the CPU."""
+    """A policy checkpoint of any architecture, on the CPU."""
 
     def __init__(self, checkpoint: str | Path) -> None:
         import torch
@@ -56,13 +64,16 @@ class PolicyBot:
         self.torch = torch
         self.policy, _ = load_checkpoint(checkpoint)
         self.policy.eval()
+        self.model: dict[str, str | None] = {"arch": self.policy.arch, "checkpoint": Path(checkpoint).name}
 
-    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray) -> tuple[np.ndarray, float | None]:
+    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray, history: np.ndarray) -> tuple[np.ndarray, float | None]:
         torch = self.torch
         with torch.no_grad():
             obs_t = torch.from_numpy(obs)[None]
-            logits = self.policy.logits(obs_t, torch.from_numpy(mask)[None])[0]
-            value = self.policy.value(obs_t, torch.from_numpy(priv_obs)[None] if self.policy.asymmetric else None)[0]
+            history_t = torch.from_numpy(history)[None]
+            priv_t = torch.from_numpy(priv_obs)[None] if self.policy.asymmetric else None
+            logits = self.policy.logits(obs_t, torch.from_numpy(mask)[None], history_t)[0]
+            value = self.policy.value(obs_t, priv_t, history_t)[0]
         return logits.numpy().astype(np.float64), float(value)
 
 
@@ -143,7 +154,7 @@ class Session:
         steps = []
         while (actor := self.game.actor) is not None and actor != self.game.human_seat:
             obs, mask, priv_obs = self.game.actor_inputs()
-            logits, value = self.bot.evaluate(obs, mask, priv_obs)
+            logits, value = self.bot.evaluate(obs, mask, priv_obs, self.game.actor_history())
             policy = softmax(logits, mask)
             if self.settings.greedy:
                 action = int(np.argmax(np.where(mask.astype(bool), logits, -np.inf)))
@@ -163,6 +174,7 @@ class Session:
         """What the page or the terminal shows: the human's view and `steps`, the brain only with `brain`."""
         return {
             "settings": asdict(self.settings),
+            "model": self.bot.model,
             "seed": self.seed,
             "view": self.game.human_view(),
             "steps": steps if brain else [{**step, "brain": None} for step in steps],
@@ -323,9 +335,14 @@ CLI_HELP = """Type a move's number, or:
   :quit   leave"""
 
 
+def model_text(model: dict[str, str | None]) -> str:
+    return f"the {model['arch']} policy" + (f" from {model['checkpoint']}" if model["checkpoint"] else "")
+
+
 def run_cli(session: Session, steps: list[dict[str, Any]]) -> None:
     peek = brain = show_minor = False
     pause = 0.4 if sys.stdout.isatty() else 0.0
+    print(f"You are playing {model_text(session.bot.model)}.")
     print(CLI_HELP)
     while True:
         view = session.game.human_view()
@@ -368,7 +385,9 @@ def run_cli(session: Session, steps: list[dict[str, Any]]) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m buckshot_rl.play", description=__doc__.splitlines()[0])
-    parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT, help="a BuckshotPolicy checkpoint (default: %(default)s)")
+    parser.add_argument(
+        "--checkpoint", default=DEFAULT_CHECKPOINT, help="a policy checkpoint, MLP or entity-history (default: %(default)s)"
+    )
     parser.add_argument("--seats", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=3)
     parser.add_argument("--seat", choices=("0", "1", "2", "3", "random"), default="random", help="your table position")
@@ -400,7 +419,7 @@ def main(argv: list[str] | None = None) -> None:
         run_cli(session, session.steps)
         return
     server = make_server(session, args.host, args.port)
-    print(f"Buckshot table at http://{args.host}:{server.server_port}  (Ctrl+C to stop)")
+    print(f"Buckshot table at http://{args.host}:{server.server_port} against {model_text(session.bot.model)}  (Ctrl+C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

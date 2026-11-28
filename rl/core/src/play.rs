@@ -15,7 +15,8 @@
 //! - [`PlayMatch::spoiler_state`] is the hidden state (the gun's shells, true
 //!   health and jammers), for a study mode the person opts into.
 //! - [`PlayMatch::write_actor_inputs`] is the acting seat's observation, mask
-//!   and critic input, for a policy to choose its move.
+//!   and critic input, and [`PlayMatch::write_actor_history`] its turn
+//!   history (see [`crate::history`]), for a policy to choose its move.
 //!
 //! Seats are table positions, `0..seats`, named Player A to Player D in table
 //! order; the human seat is "You".
@@ -28,6 +29,7 @@ use buckshot_rules::{
 use serde::Serialize;
 
 use crate::action::{ACTION_NAMES, NUM_ACTIONS, decode_action, encode_move, position, seat_at, write_legal_mask};
+use crate::history::History;
 use crate::obs::{encode_obs, encode_priv_obs};
 use crate::rng::Rng;
 
@@ -739,6 +741,7 @@ pub struct PlayMatch {
     state: State,
     stepper: Stepper,
     observer: Observer,
+    history: History,
     rng: Rng,
     events: Vec<PlayEvent>,
 }
@@ -773,6 +776,7 @@ impl PlayMatch {
             state: started.state,
             stepper: Stepper::default(),
             observer: Observer::new(table),
+            history: History::default(),
             rng: Rng::new(config.seed, 0),
             events: Vec::new(),
         };
@@ -869,6 +873,25 @@ impl PlayMatch {
         Ok(())
     }
 
+    /// Writes the acting seat's turn history (see [`crate::history`]): the
+    /// moves played and the public events, never a seat's secrets.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayError::MatchOver`] once nobody acts.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is not [`HISTORY_LEN`](crate::HISTORY_LEN) `*`
+    /// [`HISTORY_DIM`](crate::HISTORY_DIM) long.
+    pub fn write_actor_history(&self, out: &mut [f32]) -> Result<(), PlayError> {
+        let Phase::Idle { seat } = self.state.phase else {
+            return Err(PlayError::MatchOver);
+        };
+        self.history.encode(self.names.table, seat, out);
+        Ok(())
+    }
+
     /// Plays `action` (see [`crate::action`]) for the acting seat, and the
     /// draws after it up to the next decision, and returns the log lines it
     /// added.
@@ -887,11 +910,10 @@ impl PlayMatch {
         let Request::Choose(menu) = request(&self.config, &self.state) else {
             return Err(PlayError::Stuck);
         };
-        let index = decode_action(self.names.table, seat, action)
-            .and_then(|mv| menu.find(mv))
-            .and_then(|index| u32::try_from(index).ok())
-            .ok_or(illegal)?;
+        let mv = decode_action(self.names.table, seat, action).ok_or_else(|| illegal.clone())?;
+        let index = menu.find(mv).and_then(|index| u32::try_from(index).ok()).ok_or(illegal)?;
         let from = self.events.len();
+        self.history.record(seat, mv);
         self.answer(index)?;
         self.advance()?;
         Ok(&self.events[from..])
@@ -909,6 +931,7 @@ impl PlayMatch {
 
     fn hear(&mut self, notes: &[Note]) {
         self.observer.observe(notes);
+        self.history.observe(notes);
         let rounds = self.config.plan_length();
         let gun = self.state.world.gun;
         self.events
@@ -932,14 +955,186 @@ mod tests {
     use buckshot_rules::{Config, Decks, Gun, Note, Phase, Request, RoundRules, Seat, Secret, Shell, Stepper, Table, request, start};
 
     use super::{EventKind, Names, PlayConfig, PlayError, PlayMatch, human_view_of};
-    use crate::action::NUM_ACTIONS;
+    use crate::action::{NUM_ACTIONS, decode_action};
+    use crate::history::{HISTORY_DIM, HISTORY_LEN, History};
     use crate::obs::{OBS_DIM, PRIV_OBS_DIM};
     use crate::rng::Rng;
+    use crate::vec_env::{EnvConfig, MAX_SEATS, Outputs, VecEnv};
 
     fn legal_actions(game: &PlayMatch) -> Vec<usize> {
         let (mut obs, mut mask, mut priv_obs) = ([0.0; OBS_DIM], [0; NUM_ACTIONS], [0.0; PRIV_OBS_DIM]);
         game.write_actor_inputs(&mut obs, &mut mask, &mut priv_obs).unwrap();
         (0..NUM_ACTIONS).filter(|action| mask[*action] == 1).collect()
+    }
+
+    fn random_legal(game: &PlayMatch, rng: &mut Rng) -> usize {
+        let legal = legal_actions(game);
+        legal[usize::try_from(rng.below(u32::try_from(legal.len()).unwrap())).unwrap()]
+    }
+
+    fn actor_history(game: &PlayMatch) -> Vec<f32> {
+        let mut out = vec![f32::NAN; HISTORY_LEN * HISTORY_DIM];
+        game.write_actor_history(&mut out).unwrap();
+        out
+    }
+
+    /// A self-play `VecEnv` of one environment, reset with the match's seed,
+    /// plays the same match as a `PlayMatch` under the same actions, and
+    /// writes the same history for the acting seat at every decision.
+    #[test]
+    fn the_history_is_the_vec_envs() {
+        let (mut decisions, mut longest) = (0, 0);
+        for seats in 2..=4u8 {
+            for rounds in 1..=3u8 {
+                let seed = u64::from(seats * 10 + rounds);
+                let mut game = PlayMatch::new(PlayConfig {
+                    seats,
+                    rounds,
+                    human_seat: 0,
+                    seed,
+                })
+                .unwrap();
+                let config = EnvConfig {
+                    seats,
+                    rounds,
+                    seed,
+                    ..EnvConfig::default()
+                };
+                let mut env = VecEnv::new(1, config).unwrap();
+                let (mut obs, mut masks, mut priv_obs) = ([0.0; OBS_DIM], [0; NUM_ACTIONS], [0.0; PRIV_OBS_DIM]);
+                let (mut rewards, mut seat_rewards, mut terminals, mut truncations, mut acting) = ([0.0], [0.0; MAX_SEATS], [0], [0], [0]);
+                let mut history = vec![0.0; HISTORY_LEN * HISTORY_DIM];
+                env.reset_into(
+                    seed,
+                    &mut Outputs {
+                        obs: &mut obs,
+                        action_masks: &mut masks,
+                        priv_obs: &mut priv_obs,
+                        rewards: &mut rewards,
+                        seat_rewards: &mut seat_rewards,
+                        terminals: &mut terminals,
+                        truncations: &mut truncations,
+                        acting_seats: &mut acting,
+                    },
+                )
+                .unwrap();
+                let mut rng = Rng::new(seed, 7);
+                let mut turns = 0;
+                while let Some(actor) = game.actor() {
+                    assert_eq!(usize::from(acting[0]), actor, "{seats} seats {rounds} rounds: the same seat acts");
+                    let (mut play_obs, mut mask, mut play_priv) = ([0.0; OBS_DIM], [0; NUM_ACTIONS], [0.0; PRIV_OBS_DIM]);
+                    game.write_actor_inputs(&mut play_obs, &mut mask, &mut play_priv).unwrap();
+                    assert_eq!((play_obs, mask), (obs, masks), "the same decision");
+                    env.history_into(&mut history).unwrap();
+                    assert_eq!(actor_history(&game), history, "{seats} seats {rounds} rounds: turn {turns}");
+                    decisions += 1;
+                    turns += 1;
+                    let action = random_legal(&game, &mut rng);
+                    game.step_action(action).unwrap();
+                    env.step_into(
+                        &[i64::try_from(action).unwrap()],
+                        &mut Outputs {
+                            obs: &mut obs,
+                            action_masks: &mut masks,
+                            priv_obs: &mut priv_obs,
+                            rewards: &mut rewards,
+                            seat_rewards: &mut seat_rewards,
+                            terminals: &mut terminals,
+                            truncations: &mut truncations,
+                            acting_seats: &mut acting,
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(terminals[0] == 1, game.match_over(), "the matches end together");
+                }
+                longest = longest.max(turns);
+                assert_eq!(game.write_actor_history(&mut history), Err(PlayError::MatchOver));
+            }
+        }
+        assert!(
+            decisions > 500 && longest > HISTORY_LEN,
+            "{decisions} decisions, the longest match {longest}"
+        );
+    }
+
+    /// The acting seat's history is the one a `History` writes from the
+    /// moves and the public events with every secret (what a glass or a
+    /// phone showed) replaced by a lie: no seat's secret reaches it.
+    #[test]
+    fn secrets_never_reach_the_actors_history() {
+        let rumours = |notes: &[Note]| -> Vec<Note> {
+            notes
+                .iter()
+                .map(|note| match *note {
+                    Note::Told { seat, secret } => Note::Told {
+                        seat,
+                        secret: match secret {
+                            Secret::Glimpse { shell: Shell::Live } => Secret::Glimpse { shell: Shell::Blank },
+                            Secret::Clue { position, .. } => Secret::Clue {
+                                position: position + 1,
+                                shell: Shell::Live,
+                            },
+                            _ => Secret::Glimpse { shell: Shell::Live },
+                        },
+                    },
+                    Note::Shown(_) => *note,
+                })
+                .collect()
+        };
+        let (mut compared, mut told) = (0, 0);
+        for table in [Table::TwoSeats, Table::ThreeSeats, Table::FourSeats] {
+            let seats = u8::try_from(table.seats().len()).unwrap();
+            for seed in 0..4 {
+                let mut game = PlayMatch::new(PlayConfig {
+                    seats,
+                    rounds: 3,
+                    human_seat: 0,
+                    seed,
+                })
+                .unwrap();
+                let config = Config::new(table, &[RoundRules::default_round(); 3]).unwrap();
+                let mut draws = Rng::new(seed, 0);
+                let mut picks = Rng::new(seed, 9);
+                let started = start(&config);
+                let mut state = started.state;
+                let mut misled = History::default();
+                misled.observe(&rumours(started.notes.as_slice()));
+                let mut stepper = Stepper::default();
+                loop {
+                    let n = match state.phase {
+                        Phase::Ended => break,
+                        Phase::Idle { seat } => {
+                            assert_eq!(game.state, state, "the replay is the match");
+                            let mut expected = vec![0.0; HISTORY_LEN * HISTORY_DIM];
+                            misled.encode(table, seat, &mut expected);
+                            assert_eq!(
+                                actor_history(&game),
+                                expected,
+                                "{table:?} seed {seed}: a secret reached the history"
+                            );
+                            compared += 1;
+                            let action = random_legal(&game, &mut picks);
+                            let mv = decode_action(table, seat, action).unwrap();
+                            let Request::Choose(menu) = request(&config, &state) else {
+                                unreachable!("an idle seat chooses")
+                            };
+                            game.step_action(action).unwrap();
+                            misled.record(seat, mv);
+                            u32::try_from(menu.find(mv).unwrap()).unwrap()
+                        }
+                        _ => {
+                            let (_, range) = Stepper::draw(&config, &state).unwrap();
+                            draws.below(range.extra.saturating_add(2))
+                        }
+                    };
+                    assert!(stepper.answer(&config, &mut state, n));
+                    told += stepper.notes().iter().filter(|note| matches!(note, Note::Told { .. })).count();
+                    misled.observe(&rumours(stepper.notes()));
+                }
+                assert!(game.match_over());
+            }
+        }
+        assert!(compared > 300 && told > 20, "{compared} histories compared, {told} secrets told");
     }
 
     /// Every table, plan and human seat plays to its end under random legal

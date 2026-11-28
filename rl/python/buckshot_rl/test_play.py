@@ -1,9 +1,11 @@
-"""Tests of `NativePlayMatch` and `buckshot_rl.play` (the full match uses the PPO checkpoint when PyTorch and it are there)."""
+"""Tests of `NativePlayMatch` and `buckshot_rl.play`. With PyTorch, full matches play the PPO
+checkpoint (when it is there) and a small `EntityHistoryPolicy` checkpoint saved for the test."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -13,18 +15,33 @@ from typing import Any
 
 import numpy as np
 
-from buckshot_rl._native import NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
-from buckshot_rl.play import DEFAULT_CHECKPOINT, Session, Settings, make_server
+from buckshot_rl._native import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
+from buckshot_rl.play import DEFAULT_CHECKPOINT, Bot, Session, Settings, make_server
 
-HAVE_POLICY = importlib.util.find_spec("torch") is not None and Path(DEFAULT_CHECKPOINT).exists()
+HAVE_TORCH = importlib.util.find_spec("torch") is not None
+HAVE_POLICY = HAVE_TORCH and Path(DEFAULT_CHECKPOINT).exists()
 SECRETS = {"glimpse", "clue", "no_clue"}
 
 
 class UniformBot:
     """Every legal action equally likely, and no critic."""
 
-    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray) -> tuple[np.ndarray, float | None]:
+    model: dict[str, str | None] = {"arch": "uniform", "checkpoint": None}
+
+    def evaluate(self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray, history: np.ndarray) -> tuple[np.ndarray, float | None]:
         return np.zeros(NUM_ACTIONS), None
+
+
+def entity_history_checkpoint(test: unittest.TestCase) -> Path:
+    """A small untrained `EntityHistoryPolicy` saved to a checkpoint that lasts as long as `test`."""
+    from buckshot_rl.policy import save_checkpoint
+    from buckshot_rl.transformer import EntityHistoryPolicy
+
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    checkpoint = Path(directory.name) / "entity.pt"
+    save_checkpoint(checkpoint, EntityHistoryPolicy(d_model=32, n_heads=4))
+    return checkpoint
 
 
 def random_legal(game: NativePlayMatch, rng: np.random.Generator) -> int:
@@ -75,6 +92,21 @@ class PlayMatchViews(unittest.TestCase):
         spoiler = game.spoiler_state()
         self.assertEqual(len(spoiler["gun"]), game.human_view()["shells_left"])
 
+    def test_the_actor_history_grows_with_each_move(self) -> None:
+        game = NativePlayMatch(seats=2, rounds=1, human_seat=0, seed=6)
+        rng = np.random.default_rng(3)
+        history = game.actor_history()
+        self.assertEqual((history.shape, history.dtype), ((HISTORY_LEN, HISTORY_DIM), np.float32))
+        self.assertFalse(history.any(), "no move yet")
+        moves = 0
+        while game.actor is not None:
+            history = game.actor_history()
+            self.assertEqual(int(history[:, 0].sum()), min(moves, HISTORY_LEN), "one valid token per move")
+            game.step_action(random_legal(game, rng))
+            moves += 1
+        with self.assertRaises(ValueError):
+            game.actor_history()
+
 
 class SessionPlay(unittest.TestCase):
     def play_out(self, session: Session, rng: np.random.Generator) -> list[dict[str, Any]]:
@@ -84,14 +116,8 @@ class SessionPlay(unittest.TestCase):
             steps += session.act(int(rng.choice([move["action"] for move in moves])))
         return steps
 
-    def test_a_whole_match_against_the_bot(self) -> None:
-        if HAVE_POLICY:
-            from buckshot_rl.play import PolicyBot
-
-            bot: Any = PolicyBot(DEFAULT_CHECKPOINT)
-        else:
-            bot = UniformBot()
-        session = Session(bot, Settings(seats=2, rounds=3, seat=None, seed=12))
+    def check_whole_match(self, bot: Bot, seats: int, critic: bool) -> None:
+        session = Session(bot, Settings(seats=seats, rounds=3, seat=None, seed=12))
         steps = self.play_out(session, np.random.default_rng(1))
         view = session.game.human_view()
         self.assertEqual(view["stage"], "match_over")
@@ -107,8 +133,25 @@ class SessionPlay(unittest.TestCase):
             self.assertAlmostEqual(sum(move["p"] for move in top), 1.0, delta=1.0 - top[0]["p"] + 1e-6)
             if session.settings.greedy:
                 self.assertEqual(step["action"], top[0]["action"], "greedy plays the likeliest move")
-            if HAVE_POLICY:
+            if critic:
                 self.assertTrue(0.0 <= step["brain"]["value"] <= 1.0)
+
+    def test_a_whole_match_against_the_bot(self) -> None:
+        if HAVE_POLICY:
+            from buckshot_rl.play import PolicyBot
+
+            self.check_whole_match(PolicyBot(DEFAULT_CHECKPOINT), seats=2, critic=True)
+        else:
+            self.check_whole_match(UniformBot(), seats=2, critic=False)
+
+    @unittest.skipUnless(HAVE_TORCH, "needs torch")
+    def test_a_whole_match_against_an_entity_history_checkpoint(self) -> None:
+        from buckshot_rl.play import PolicyBot
+
+        bot = PolicyBot(entity_history_checkpoint(self))
+        self.assertEqual(bot.model, {"arch": "entity_history", "checkpoint": "entity.pt"})
+        for seats in (2, 4):
+            self.check_whole_match(bot, seats=seats, critic=True)
 
     def test_the_same_seed_replays_the_same_match(self) -> None:
         def run() -> list[dict[str, Any]]:
@@ -119,8 +162,11 @@ class SessionPlay(unittest.TestCase):
 
 
 class HttpApi(unittest.TestCase):
+    def make_bot(self) -> Bot:
+        return UniformBot()
+
     def setUp(self) -> None:
-        self.session = Session(UniformBot(), Settings(seats=2, rounds=1, seed=3))
+        self.session = Session(self.make_bot(), Settings(seats=2, rounds=1, seed=3))
         self.server = make_server(self.session, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -146,6 +192,7 @@ class HttpApi(unittest.TestCase):
         self.assertTrue(all(step["brain"] is None for step in new["steps"]), "no brain unless asked")
         state = self.call("/api/state?brain=1")
         self.assertEqual(state["view"], new["view"])
+        self.assertEqual(state["model"], self.session.bot.model)
         self.assertEqual(len(state["steps"]), state["total_steps"])
         while not state["view"]["match_over"]:
             action = state["view"]["moves"][0]["moves"][0]["action"]
@@ -160,6 +207,19 @@ class HttpApi(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 self.call(path, body)
             self.assertEqual(caught.exception.code, 400, path)
+
+
+@unittest.skipUnless(HAVE_TORCH, "needs torch")
+class EntityHistoryHttpApi(HttpApi):
+    """The same round trips against an `EntityHistoryPolicy` checkpoint."""
+
+    def make_bot(self) -> Bot:
+        from buckshot_rl.play import PolicyBot
+
+        return PolicyBot(entity_history_checkpoint(self))
+
+    def test_the_state_names_the_model(self) -> None:
+        self.assertEqual(self.call("/api/state")["model"], {"arch": "entity_history", "checkpoint": "entity.pt"})
 
 
 if __name__ == "__main__":

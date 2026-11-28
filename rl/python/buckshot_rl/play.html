@@ -371,6 +371,8 @@ function renderHeader(view) {
   for (const p of view.players) chips.append(chip(p.is_human ? "You" : p.name, money(p.cash), p.is_human ? "you" : ""));
   chips.append(chip("Order", view.clockwise ? "↻ clockwise" : "↺ counter"));
   chips.append(chip("Seed", String(state.seed)));
+  const model = state.model;
+  chips.append(chip("Bot", model.checkpoint ? `${model.arch} · ${model.checkpoint}` : model.arch));
 }
 
 function renderMoves(view) {
