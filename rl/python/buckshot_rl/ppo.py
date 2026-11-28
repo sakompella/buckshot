@@ -155,22 +155,26 @@ def evaluate_vs_random(
     env = BuckshotVecEnv(
         num_envs, seats=seats, rounds=rounds, reward_mode=reward_mode, controlled_seat=0, seed=seed, with_history=policy.needs_history
     )
-    env.reset()
-    running = np.zeros(num_envs, np.float64)
     returns: list[float] = []
     was_training = policy.training
     policy.eval()
+    wave_idx = 0
     while len(returns) < episodes:
-        obs, masks = tensors(device, env.obs, env.action_masks)
-        logits = policy.logits(obs, masks, optional_tensor(device, env.history))
-        actions = logits.argmax(-1) if greedy else torch.distributions.Categorical(logits=logits).sample()
-        env.step(actions.cpu().numpy())
-        running += env.rewards
-        for i in np.flatnonzero(env.terminals):
-            returns.append(float(running[i]))
-            running[i] = 0
+        wave = min(num_envs, episodes - len(returns))
+        env.reset(seed + wave_idx)
+        wave_idx += 1
+        done = np.zeros(wave, dtype=bool)
+        wave_returns = np.zeros(wave, dtype=np.float64)
+        while not done.all():
+            obs, masks = tensors(device, env.obs, env.action_masks)
+            logits = policy.logits(obs, masks, optional_tensor(device, env.history))
+            actions = logits.argmax(-1) if greedy else torch.distributions.Categorical(logits=logits).sample()
+            env.step(actions.cpu().numpy())
+            wave_returns[~done] += env.rewards[:wave][~done]
+            done |= env.terminals[:wave] != 0
+        returns.extend(wave_returns.tolist())
     policy.train(was_training)
-    played = np.array(returns[:episodes])
+    played = np.array(returns)
     return {"win_rate": float((played > 0).mean()), "mean_return": float(played.mean()), "episodes": float(len(played))}
 
 
@@ -194,22 +198,28 @@ def ppo_update(
         batch["returns"],
     )
     history = optional_tensor(device, batch.get("history"))
+    hist_lens = None if history is None else (history[..., 0] != 0).sum(dim=1)
     size = len(actions)
     minibatch = max(1, size // config.num_minibatches)
     totals = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clipfrac": 0.0}
     count = 0
     for _ in range(config.update_epochs):
-        order = torch.randperm(size, device=device)
-        for start in range(0, size, minibatch):
-            idx = order[start : start + minibatch]
+        perm = torch.randperm(size, device=device)
+        if hist_lens is not None:
+            ordered = perm[torch.argsort(hist_lens[perm], stable=True)]
+            chunks = [ordered[start : start + minibatch] for start in range(0, size, minibatch)]
+            batches = [chunks[i] for i in torch.randperm(len(chunks)).tolist()]
+        else:
+            batches = [perm[start : start + minibatch] for start in range(0, size, minibatch)]
+        for idx in batches:
             history_idx = None if history is None else history[idx]
             if actor_frozen:
-                values = policy.value(obs[idx], priv_obs[idx] if policy.asymmetric else None, history_idx)
+                values = policy.value(obs[idx], priv_obs[idx] if policy.asymmetric else None, history_idx, detach_encoder=True)
                 value_loss = 0.5 * (values - returns[idx]).pow(2).mean()
                 loss = config.vf_coef * value_loss
-                optimizer.zero_grad()
+                optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                nn.utils.clip_grad_norm_(policy.parameters(), config.max_grad_norm)
+                nn.utils.clip_grad_norm_(policy.critic_parameters(), config.max_grad_norm)
                 optimizer.step()
                 with torch.no_grad():
                     totals["value_loss"] += value_loss.item()
@@ -225,7 +235,7 @@ def ppo_update(
             value_loss = 0.5 * (values - returns[idx]).pow(2).mean()
             entropy_mean = entropy.mean()
             loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy_mean
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(policy.parameters(), config.max_grad_norm)
             optimizer.step()
@@ -337,9 +347,19 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[Policy, list[dict[st
             with torch.no_grad():
                 obs, masks, priv_obs = tensors(device, env.obs, env.action_masks, env.priv_obs)
                 turns = optional_tensor(device, env.history)
-                actions, logprobs, _, values = policy.get_action_and_value(obs, masks, priv_obs, history=turns)
                 if opponents is not None and record is not None:
                     assert opponent_greedy is not None
+                    actions = torch.zeros(config.num_envs, dtype=torch.long, device=device)
+                    logprobs = torch.zeros(config.num_envs, dtype=torch.float32, device=device)
+                    values = torch.zeros(config.num_envs, dtype=torch.float32, device=device)
+                    learner_idx = np.flatnonzero(record)
+                    if len(learner_idx) > 0:
+                        l_rows = torch.as_tensor(learner_idx, device=device)
+                        l_turns = None if turns is None else turns[l_rows]
+                        l_act, l_lp, _, l_val = policy.get_action_and_value(obs[l_rows], masks[l_rows], priv_obs[l_rows], history=l_turns)
+                        actions[l_rows] = l_act
+                        logprobs[l_rows] = l_lp
+                        values[l_rows] = l_val
                     for k in np.unique(opponents[~record]):
                         mask_k = ~record & (opponents == k)
                         rows = torch.as_tensor(np.flatnonzero(mask_k), device=device)
@@ -347,6 +367,8 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[Policy, list[dict[st
                         greedy_k = torch.as_tensor(opponent_greedy[mask_k], device=device)
                         sampled_k = torch.distributions.Categorical(logits=opp_logits).sample()
                         actions[rows] = torch.where(greedy_k, opp_logits.argmax(-1), sampled_k)
+                else:
+                    actions, logprobs, _, values = policy.get_action_and_value(obs, masks, priv_obs, history=turns)
             actions_np = actions.cpu().numpy()
             recorder.act(
                 seats,
@@ -367,10 +389,19 @@ def train_ppo(config: PPOConfig, log: bool = True) -> tuple[Policy, list[dict[st
                     episode_returns.append(float(running[i, tracked[i]]))
                 running[i] = 0
         seats = env.acting_seats
+        finish_record = None if learner_seats is None else seats == learner_seats
         with torch.no_grad():
             obs, priv_obs = tensors(device, env.obs, env.priv_obs)
-            last_values = policy.value(obs, priv_obs, optional_tensor(device, env.history)).cpu().numpy()
-        recorder.finish(seats, last_values, record=None if learner_seats is None else seats == learner_seats)
+            turns = optional_tensor(device, env.history)
+            if finish_record is not None:
+                last_values = np.zeros(config.num_envs, np.float32)
+                f_idx = np.flatnonzero(finish_record)
+                if len(f_idx) > 0:
+                    f_rows = torch.as_tensor(f_idx, device=device)
+                    last_values[f_idx] = policy.value(obs[f_rows], priv_obs[f_rows], None if turns is None else turns[f_rows]).cpu().numpy()
+            else:
+                last_values = policy.value(obs, priv_obs, turns).cpu().numpy()
+        recorder.finish(seats, last_values, record=finish_record)
 
         batch = recorder.batch(config.gamma, config.gae_lambda)
         stats: dict[str, Any] = {"update": update, "env_steps": update * per_update, "transitions": len(batch["actions"])}

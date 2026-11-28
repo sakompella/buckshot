@@ -414,6 +414,8 @@ function render() {
 
 function setBanner(text, cls) { const b = $("banner"); b.textContent = text; b.className = "banner" + (cls ? " " + cls : ""); }
 
+const wantBrain = () => Boolean(opts.study && opts.brain);
+
 function lastBrain() {
   for (let i = steps.length - 1; i >= 0; i--) if (steps[i].brain) return steps[i];
   return null;
@@ -425,7 +427,7 @@ async function renderStudy() {
   $("opt-brain").checked = opts.brain;
   $("opt-reveal").checked = opts.reveal;
   const box = $("brain"); box.replaceChildren();
-  if (opts.study && opts.brain) {
+  if (wantBrain()) {
     const step = lastBrain();
     if (!step) box.append(el("div", "muted", "No bot move yet."));
     else {
@@ -461,7 +463,7 @@ function stepHead(step) {
   if (step.actor == null) { head.append(step.label); return head; }
   const human = state.view.players[step.actor].is_human;
   head.append(el("span", "actor" + (human ? " you" : ""), nameOf(step.actor)), ": " + step.label);
-  if (opts.brain && step.brain) head.append(el("span", "muted", `  (${pct(step.brain.top.find((m) => m.action === step.action)?.p ?? 0)})`));
+  if (wantBrain() && step.brain) head.append(el("span", "muted", `  (${pct(step.brain.top.find((m) => m.action === step.action)?.p ?? 0)})`));
   return head;
 }
 
@@ -522,7 +524,7 @@ async function playSteps(newSteps, animate) {
       log.scrollTop = log.scrollHeight;
       if (animate) { applyEvent(ev); await sleep(ev.kind === "fired" ? SHOT_PAUSE : ev.kind === "round_won" ? SHOT_PAUSE * 2 : EVENT_PAUSE); }
     }
-    if (animate && opts.brain) renderStudy();
+    if (animate && wantBrain()) renderStudy();
   }
   busy = false;
   render();
@@ -544,14 +546,14 @@ async function act(action) {
   $("error").textContent = "";
   busy = true; renderMoves(state.view);
   try {
-    const data = await api("/api/act", { action, brain: opts.brain });
+    const data = await api("/api/act", { action, brain: wantBrain() });
     state = data;
     await playSteps(data.steps, true);
   } catch (e) { $("error").textContent = e.message; busy = false; render(); }
 }
 
 async function load() {
-  state = await api("/api/state" + (opts.brain ? "?brain=1" : ""));
+  state = await api("/api/state" + (wantBrain() ? "?brain=1" : ""));
   steps = []; lastMove = {};
   $("log").replaceChildren();
   await playSteps(state.steps, false);
@@ -577,7 +579,7 @@ function openNew() {
 }
 
 async function startNew(body) {
-  const data = await api("/api/new", { ...body, brain: opts.brain });
+  const data = await api("/api/new", { ...body, brain: wantBrain() });
   state = data; steps = []; lastMove = {};
   $("log").replaceChildren();
   await playSteps(data.steps, true);
@@ -602,7 +604,7 @@ $("over-again").onclick = async () => {
   const s = state.settings;
   await startNew({ seats: s.seats, rounds: s.rounds, seat: s.seat == null ? "random" : s.seat, greedy: s.greedy, temperature: s.temperature, seed: null });
 };
-$("study-btn").onclick = () => { opts.study = !opts.study; savePrefs(); renderStudy(); };
+$("study-btn").onclick = async () => { opts.study = !opts.study; savePrefs(); if (!busy && opts.brain) await load(); else renderStudy(); };
 $("opt-brain").onchange = async (e) => { opts.brain = e.target.checked; savePrefs(); if (!busy) await load(); };
 $("opt-reveal").onchange = (e) => { opts.reveal = e.target.checked; savePrefs(); renderStudy(); };
 $("opt-minor").checked = opts.minor;

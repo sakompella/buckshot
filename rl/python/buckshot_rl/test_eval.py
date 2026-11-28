@@ -14,7 +14,7 @@ HAVE_TORCH = importlib.util.find_spec("torch") is not None
 if HAVE_TORCH:
     import torch
 
-    from buckshot_rl.eval import evaluate_vs_search, paired_diff_ci90
+    from buckshot_rl.eval import evaluate_vs_search, implied_elo, paired_diff_ci90
     from buckshot_rl.policy import BuckshotPolicy
 
 
@@ -111,6 +111,21 @@ class EvalVsSearch(unittest.TestCase):
         diff = paired_diff_ci90(res_a["block_round_shares"], res_b["block_round_shares"], samples=200)
         self.assertLessEqual(diff["ci90_lo"], diff["mean"])
         self.assertLessEqual(diff["mean"], diff["ci90_hi"])
+
+    def test_implied_elo_multiseat(self) -> None:
+        self.assertEqual(implied_elo(0.5, seats=2), 0.0)
+        elo3 = implied_elo(1.0 / 3.0, seats=3)
+        elo4 = implied_elo(0.25, seats=4)
+        assert elo3 is not None and elo4 is not None
+        self.assertAlmostEqual(elo3, 0.0, places=9)
+        self.assertAlmostEqual(elo4, 0.0, places=9)
+        elo_half_3 = implied_elo(0.5, seats=3)
+        assert elo_half_3 is not None
+        self.assertGreater(elo_half_3, 0.0)
+        self.assertIsNone(implied_elo(0.0, seats=4))
+        self.assertIsNone(implied_elo(1.0, seats=3))
+        with self.assertRaises(ValueError):
+            implied_elo(0.5, seats=1)
 
 
 if __name__ == "__main__":

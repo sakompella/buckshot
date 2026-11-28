@@ -56,11 +56,13 @@ class Bot(Protocol):
 class PolicyBot:
     """A policy checkpoint of any architecture, on the CPU."""
 
-    def __init__(self, checkpoint: str | Path) -> None:
+    def __init__(self, checkpoint: str | Path, *, single_thread: bool = False) -> None:
         import torch
 
         from .policy import load_checkpoint
 
+        if single_thread:
+            torch.set_num_threads(1)
         self.torch = torch
         self.policy, _ = load_checkpoint(checkpoint)
         self.policy.eval()
@@ -80,8 +82,9 @@ class PolicyBot:
 def softmax(logits: np.ndarray, mask: np.ndarray, temperature: float = 1.0) -> np.ndarray:
     """The policy over the legal actions, 0 elsewhere."""
     legal = mask.astype(bool)
-    scaled = np.where(legal, logits / temperature, -np.inf)
-    exp = np.exp(scaled - scaled[legal].max())
+    shifted = np.where(legal, logits - logits[legal].max(), -np.inf)
+    scaled = np.where(legal, shifted / temperature, -np.inf)
+    exp = np.exp(scaled)
     return exp / exp.sum()
 
 
@@ -108,6 +111,8 @@ class Settings:
             raise ValueError(f"seat must be below seats ({self.seats}), not {self.seat}")
         if not (self.temperature > 0 and math.isfinite(self.temperature)):
             raise ValueError(f"temperature must be positive, not {self.temperature}")
+        if self.seed is not None and (isinstance(self.seed, bool) or not 0 <= self.seed < 2**64):
+            raise ValueError(f"seed must be in 0..2**64-1, not {self.seed}")
         return self
 
 
@@ -125,23 +130,34 @@ class Session:
     def new_match(self, settings: Settings) -> list[dict[str, Any]]:
         """Starts a match and plays the bots up to the human's first turn; returns its steps."""
         settings = settings.checked()
+        seed = settings.seed if settings.seed is not None else random.randrange(2**53)
+        rng = random.Random(seed)
+        seat = settings.seat if settings.seat is not None else rng.randrange(settings.seats)
+        game = NativePlayMatch(seats=settings.seats, rounds=settings.rounds, human_seat=seat, seed=seed)
+        steps: list[dict[str, Any]] = [{"actor": None, "label": "The match begins.", "events": game.events(), "brain": None}]
         self.settings = settings
-        self.seed = settings.seed if settings.seed is not None else random.randrange(2**63)
-        self.rng = random.Random(self.seed)
-        seat = settings.seat if settings.seat is not None else self.rng.randrange(settings.seats)
-        self.game = NativePlayMatch(seats=settings.seats, rounds=settings.rounds, human_seat=seat, seed=self.seed)
-        self.steps: list[dict[str, Any]] = [{"actor": None, "label": "The match begins.", "events": self.game.events(), "brain": None}]
+        self.seed = seed
+        self.rng = rng
+        self.game = game
+        self.steps = steps
         return self.steps[:1] + self._play_bots()
+
+    def resume_bots(self) -> list[dict[str, Any]]:
+        """Plays any pending bot turns (recovering cleanly if a prior bot step failed)."""
+        if self.game.actor is not None and self.game.actor != self.game.human_seat:
+            return self._play_bots()
+        return []
 
     def act(self, action: int) -> list[dict[str, Any]]:
         """Plays the human's action, then the bots up to the human's next turn; returns the new steps."""
+        pre = self.resume_bots()
         if self.game.actor != self.game.human_seat:
             raise ValueError("it is not your turn")
         labels = {move["action"]: move["label"] for move in self.game.actor_moves()}
         if action not in labels:
             raise ValueError(f"action {action} is not one of your legal moves")
         step = self._step(action, labels[action], None)
-        return [step, *self._play_bots()]
+        return [*pre, step, *self._play_bots()]
 
     def _step(self, action: int, label: str, brain: dict[str, Any] | None) -> dict[str, Any]:
         actor = self.game.actor
@@ -190,6 +206,8 @@ def settings_from(data: dict[str, Any], base: Settings) -> Settings:
     """`base` with the fields `data` gives, from JSON or a form."""
 
     def optional_int(value: Any) -> int | None:
+        if isinstance(value, bool):
+            raise ValueError(f"expected integer or null, not bool ({value})")
         return None if value in (None, "", "random") else int(value)
 
     return replace(
@@ -226,6 +244,7 @@ def make_handler(session: Session) -> type[BaseHTTPRequestHandler]:
                 self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/state":
                 with session.lock:
+                    session.resume_bots()
                     self._json(session.payload(session.steps, query.get("brain") == ["1"]))
             elif url.path == "/api/spoiler":
                 with session.lock:
@@ -238,6 +257,8 @@ def make_handler(session: Session) -> type[BaseHTTPRequestHandler]:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 data = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(data, dict):
+                    raise ValueError("request body must be a JSON object")
                 with session.lock:
                     if path == "/api/new":
                         steps = session.new_match(settings_from(data, session.settings))
@@ -247,7 +268,7 @@ def make_handler(session: Session) -> type[BaseHTTPRequestHandler]:
                         self._json({"error": f"no such endpoint: {path}"}, HTTPStatus.NOT_FOUND)
                         return
                     self._json(session.payload(steps, bool(data.get("brain"))))
-            except (KeyError, TypeError, ValueError) as error:
+            except (KeyError, TypeError, ValueError, OverflowError, json.JSONDecodeError) as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 
     return Handler
@@ -414,7 +435,7 @@ def main(argv: list[str] | None = None) -> None:
         settings.checked()
     except ValueError as error:
         sys.exit(f"error: {error}")
-    session = Session(PolicyBot(args.checkpoint), settings)
+    session = Session(PolicyBot(args.checkpoint, single_thread=True), settings)
     if args.cli:
         run_cli(session, session.steps)
         return

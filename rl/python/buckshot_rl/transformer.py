@@ -265,14 +265,29 @@ class EntityHistoryPolicy(nn.Module):
             parts.append(priv_obs)
         return self.critic(torch.cat(parts, dim=-1)).squeeze(-1)
 
+    def critic_parameters(self) -> list[nn.Parameter]:
+        """Parameters belonging strictly to the critic head (excluding the shared encoder)."""
+        return list(self.critic.parameters())
+
     def logits(self, obs: torch.Tensor, action_mask: torch.Tensor, history: torch.Tensor | None = None) -> torch.Tensor:
         """Action logits from `obs` and `history`, `MASKED_LOGIT` where `action_mask` is 0."""
         table, seats, _ = self.encode(obs, history)
         return self._logits(table, seats, action_mask)
 
-    def value(self, obs: torch.Tensor, priv_obs: torch.Tensor | None = None, history: torch.Tensor | None = None) -> torch.Tensor:
-        """The critic's value, shape `(batch,)`."""
-        table, seats, empty_seat = self.encode(obs, history)
+    def value(
+        self,
+        obs: torch.Tensor,
+        priv_obs: torch.Tensor | None = None,
+        history: torch.Tensor | None = None,
+        *,
+        detach_encoder: bool = False,
+    ) -> torch.Tensor:
+        """The critic's value, shape `(batch,)`. `detach_encoder=True` keeps gradients out of the shared encoder."""
+        if detach_encoder:
+            with torch.no_grad():
+                table, seats, empty_seat = self.encode(obs, history)
+        else:
+            table, seats, empty_seat = self.encode(obs, history)
         return self._value(table, seats, empty_seat, priv_obs)
 
     def get_action_and_value(

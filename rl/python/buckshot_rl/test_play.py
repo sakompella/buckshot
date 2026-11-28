@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from buckshot_rl._native import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
-from buckshot_rl.play import DEFAULT_CHECKPOINT, Bot, Session, Settings, make_server
+from buckshot_rl.play import DEFAULT_CHECKPOINT, PAGE, Bot, Session, Settings, make_server, softmax
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
 HAVE_POLICY = HAVE_TORCH and Path(DEFAULT_CHECKPOINT).exists()
@@ -160,6 +160,43 @@ class SessionPlay(unittest.TestCase):
 
         self.assertEqual(run(), run())
 
+    def test_softmax_extreme_temp_and_safe_seeds(self) -> None:
+        mask = np.zeros(NUM_ACTIONS, dtype=np.uint8)
+        mask[[0, 2]] = 1
+        logits = np.full(NUM_ACTIONS, -1e9, dtype=np.float64)
+        logits[0] = -10.0
+        logits[2] = -20.0
+        probs = softmax(logits, mask, temperature=1e-9)
+        self.assertTrue(np.isfinite(probs).all())
+        self.assertAlmostEqual(float(probs.sum()), 1.0, places=9)
+        self.assertAlmostEqual(float(probs[0]), 1.0, places=9)
+        for seed_i in range(20):
+            session = Session(UniformBot(), Settings(seats=2, rounds=1, seat=seed_i % 2, seed=None))
+            self.assertLess(session.seed, 2**53)
+            self.assertGreaterEqual(session.seed, 0)
+
+    def test_bot_error_recovers_instead_of_wedging_session(self) -> None:
+        class FlakyBot(UniformBot):
+            def __init__(self) -> None:
+                self.fail_once = True
+
+            def evaluate(
+                self, obs: np.ndarray, mask: np.ndarray, priv_obs: np.ndarray, history: np.ndarray
+            ) -> tuple[np.ndarray, float | None]:
+                if self.fail_once:
+                    self.fail_once = False
+                    raise RuntimeError("transient bot failure")
+                return super().evaluate(obs, mask, priv_obs, history)
+
+        session = Session(UniformBot(), Settings(seats=2, rounds=1, seat=0, seed=5))
+        session.bot = FlakyBot()
+        action = session.game.human_view()["moves"][0]["moves"][0]["action"]
+        with self.assertRaises(RuntimeError):
+            session.act(action)
+        recovered = session.resume_bots()
+        self.assertTrue(isinstance(recovered, list))
+        self.assertIn(session.game.actor, (None, session.game.human_seat))
+
 
 class HttpApi(unittest.TestCase):
     def make_bot(self) -> Bot:
@@ -202,11 +239,39 @@ class HttpApi(unittest.TestCase):
         self.assertEqual(state["view"]["moves"], [])
         self.assertEqual(set(self.call("/api/spoiler")), {"gun", "health", "jam"})
 
+    def post_raw(self, path: str, raw: bytes) -> int:
+        request = urllib.request.Request(self.base + path, data=raw, headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=30)
+        code = caught.exception.code
+        caught.exception.close()
+        return code
+
     def test_bad_requests_are_refused(self) -> None:
-        for path, body in (("/api/act", {"action": 99}), ("/api/act", {}), ("/api/new", {"seats": 7})):
+        before = self.call("/api/state")
+        for path, body in (
+            ("/api/act", {"action": 99}),
+            ("/api/act", {}),
+            ("/api/new", {"seats": 7}),
+            ("/api/new", {"seed": -1}),
+            ("/api/new", {"seed": 2**64}),
+        ):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 self.call(path, body)
-            self.assertEqual(caught.exception.code, 400, path)
+            self.assertEqual(caught.exception.code, 400, (path, body))
+            caught.exception.close()
+        for raw in (b"[]", b"null", b"{not json"):
+            self.assertEqual(self.post_raw("/api/new", raw), 400, raw)
+        after = self.call("/api/state")
+        self.assertEqual((after["seed"], after["view"]), (before["seed"], before["view"]))
+
+    def test_study_drawer_gates_brain_in_html(self) -> None:
+        html = PAGE.read_text(encoding="utf-8")
+        self.assertIn("const wantBrain = () => Boolean(opts.study && opts.brain);", html)
+        self.assertIn('api("/api/state" + (wantBrain() ? "?brain=1" : ""))', html)
+        self.assertIn("brain: wantBrain()", html)
+        self.assertIn("if (wantBrain() && step.brain)", html)
+        self.assertIn("if (animate && wantBrain()) renderStudy();", html)
 
 
 @unittest.skipUnless(HAVE_TORCH, "needs torch")

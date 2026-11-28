@@ -19,7 +19,7 @@
 //! | 9       | 2    | the load shown: live / 8, blank / 8                                  |
 //! | 11      | 1    | sawed barrel                                                         |
 //! | 12      | 1    | direction is clockwise (table order)                                 |
-//! | 13      | 4    | load index one-hot (0, 1, 2, 3+)                                     |
+//! | 13      | 4    | load index one-hot (0..4, cycling mod 4 as the rules report it)      |
 //! | 17      | 37   | shells as the public events tell them (see below)                    |
 //! | 54      | 37   | shells as the actor knows them, its own secrets included             |
 //! | 91      | 80   | four seat blocks of 20 (see below)                                   |

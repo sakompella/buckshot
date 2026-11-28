@@ -660,7 +660,7 @@ fn label(
         let mut chosen_line = best;
         for (scored, weight) in analysed.lines.iter().zip(weights) {
             acc += weight;
-            if acc >= threshold {
+            if acc > threshold {
                 chosen_line = scored;
                 break;
             }

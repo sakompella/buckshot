@@ -85,7 +85,18 @@ class BuckshotPolicy(nn.Module):
         logits = self.actor_head(self.actor(obs))
         return logits.masked_fill(action_mask == 0, MASKED_LOGIT)
 
-    def value(self, obs: torch.Tensor, priv_obs: torch.Tensor | None = None, history: torch.Tensor | None = None) -> torch.Tensor:
+    def critic_parameters(self) -> list[nn.Parameter]:
+        """Parameters belonging strictly to the value head/trunk."""
+        return [*self.critic.parameters(), *self.critic_head.parameters()]
+
+    def value(
+        self,
+        obs: torch.Tensor,
+        priv_obs: torch.Tensor | None = None,
+        history: torch.Tensor | None = None,
+        *,
+        detach_encoder: bool = False,
+    ) -> torch.Tensor:
         """The critic's value, shape `(batch,)`."""
         if self.asymmetric:
             if priv_obs is None:

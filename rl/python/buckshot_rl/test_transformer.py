@@ -147,6 +147,44 @@ class Policy(unittest.TestCase):
         self.assertTrue(masks[torch.arange(len(obs)), logits.argmax(-1)].bool().all())
         self.assertTrue(torch.isfinite(policy.value(obs, priv_obs)).all())
 
+    def test_critic_warmup_preserves_entity_history_actor(self) -> None:
+        torch.manual_seed(0)
+        obs, masks, priv_obs, history = decisions(2, 12, seed=4)
+        self.assertTrue((history[..., 0] == 1).any())
+        with tempfile.TemporaryDirectory() as tmp:
+            init_path = os.path.join(tmp, "eh_init.pt")
+            init_policy = EntityHistoryPolicy(**SMALL)
+            save_checkpoint(init_path, init_policy)
+            with torch.no_grad():
+                before_logits = init_policy.logits(obs, masks, history)
+            cfg = PPOConfig(
+                mode="self-play",
+                seats=2,
+                rounds=1,
+                num_envs=8,
+                num_steps=16,
+                total_timesteps=8 * 16 * 2,
+                init_checkpoint=init_path,
+                opponent_pool_size=2,
+                critic_warmup_updates=2,
+                eval_every=0,
+            )
+            trained, stats = train_ppo(cfg, log=False)
+            self.assertEqual(len(stats), 2)
+            critic_names = {f"critic.{name}" for name, _ in trained.critic.named_parameters()}
+            for name, param in trained.named_parameters():
+                orig = init_policy.state_dict()[name]
+                if name not in critic_names:
+                    torch.testing.assert_close(param, orig, rtol=0, atol=0, msg=name)
+            critic_changed = any(
+                not torch.equal(param, init_policy.state_dict()[name]) for name, param in trained.named_parameters() if name in critic_names
+            )
+            self.assertTrue(critic_changed)
+            with torch.no_grad():
+                after_logits = trained.logits(obs, masks, history)
+            torch.testing.assert_close(after_logits, before_logits, rtol=0, atol=0)
+            self.assertTrue(torch.isfinite(trained.value(obs, priv_obs, history)).all())
+
 
 @unittest.skipUnless(HAVE_TORCH, "needs torch")
 class Pipeline(unittest.TestCase):

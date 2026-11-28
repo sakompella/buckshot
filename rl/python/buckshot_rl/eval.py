@@ -25,11 +25,13 @@ if TYPE_CHECKING:
 ELO_SCALE = 400.0 / math.log(10.0)
 
 
-def implied_elo(share: float) -> float | None:
-    """Logistic Elo difference relative to the opponent (0 Elo), or None at 0/1."""
+def implied_elo(share: float, *, seats: int = 2) -> float | None:
+    """Logistic Elo difference relative to `seats - 1` equal opponents (0 Elo), or None at 0/1."""
+    if seats < 2:
+        raise ValueError(f"seats must be at least 2, not {seats}")
     if share <= 0.0 or share >= 1.0:
         return None
-    return 400.0 * math.log10(share / (1.0 - share))
+    return 400.0 * math.log10((seats - 1) * share / (1.0 - share))
 
 
 def seed_block_bootstrap_ci90(block_values: np.ndarray, *, samples: int = 2000, seed: int = 0) -> tuple[float, float]:
@@ -64,8 +66,8 @@ def paired_diff_ci90(
     return {"mean": float(diff.mean()), "ci90_lo": lo, "ci90_hi": hi, "blocks": float(len(diff))}
 
 
-def _elo_ci(ci: tuple[float, float]) -> list[float | None]:
-    return [implied_elo(ci[0]), implied_elo(ci[1])]
+def _elo_ci(ci: tuple[float, float], *, seats: int = 2) -> list[float | None]:
+    return [implied_elo(ci[0], seats=seats), implied_elo(ci[1], seats=seats)]
 
 
 @torch.no_grad()
@@ -184,10 +186,10 @@ def evaluate_vs_search(
         "round_win_ci90": [round_ci[0], round_ci[1]],
         "pot_share": pot_share,
         "pot_share_ci90": [pot_ci[0], pot_ci[1]],
-        "implied_match_elo": implied_elo(match_win_share),
-        "implied_match_elo_ci90": _elo_ci(match_ci),
-        "implied_round_elo": implied_elo(round_win_share),
-        "implied_round_elo_ci90": _elo_ci(round_ci),
+        "implied_match_elo": implied_elo(match_win_share, seats=seats),
+        "implied_match_elo_ci90": _elo_ci(match_ci, seats=seats),
+        "implied_round_elo": implied_elo(round_win_share, seats=seats),
+        "implied_round_elo_ci90": _elo_ci(round_ci, seats=seats),
         "seat_match_shares": seat_match,
         "seat_round_shares": seat_round,
         "engine_moves": engine_moves,
