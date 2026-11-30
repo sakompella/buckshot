@@ -1,18 +1,18 @@
 # Buckshot web: arena, agent tools and site
 
 The TypeScript side of the project, built on Foldkit and Effect 4 and run
-with bun and Vite (versions in `package.json`). It builds the Bend rules in `sim/bend-mp/web.bend` to
+with bun and Vite (versions in `package.json`). It builds the Bend rules in `sim/bend/web.bend` to
 JavaScript and drives them through `src/bend.ts` and `src/driver.ts`, with no
 rules of its own: legality, observation and privacy all come from the machine.
 On top of that sit the agent tools (`src/agent/`, served by an MCP server), the
 arena that plays models against each other (`src/arena/`), and
 the site that shows the arena's results. See
-[`sim/bend-mp/README.md`](../sim/bend-mp/README.md) for the rules library.
+[`sim/bend/README.md`](../sim/bend/README.md) for the rules library.
 
 ## Run
 
     bun install
-    bun run dev        # builds generated/rules.mjs from sim/bend-mp/web.bend, then serves the site at http://localhost:5173/
+    bun run dev        # builds generated/rules.mjs from sim/bend/web.bend, then serves the site at http://localhost:5173/
 
 `bun run rules` needs the pinned Bend: `$BEND`, else `bend` on PATH.
 `nix develop` at the repo root provides both.
@@ -171,7 +171,7 @@ While several players grab items from the briefcase at once, each Agent player h
 its own moves and may answer in any order, but a move from another player between
 an agent's `get_game` and its `play_move` makes that turn stale. The agent
 then calls `get_game` again for the current moves and turn. When several bots can
-move, the first player in table order goes first, as in `sim/bend-mp/driver.bend`.
+move, the first player in table order goes first, as in `sim/bend/driver.bend`.
 
 A refusal comes back as `{"error": "..."}` text, and the result is marked `isError`.
 

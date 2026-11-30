@@ -1,4 +1,4 @@
-//! The shared domain of `sim/bend-mp/domain.bend`, as small `Copy` values.
+//! The shared domain of `sim/bend/domain.bend`, as small `Copy` values.
 //!
 //! Bend's lists of seats, items and shells become fixed-size values here: a
 //! seat list holds at most four seats, an item list is a subsequence of

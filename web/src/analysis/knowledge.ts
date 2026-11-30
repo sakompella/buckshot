@@ -11,7 +11,7 @@ import type { Orders, OwnEntry, Player } from "./player.ts";
 
 // One player's own information at a decision, rebuilt from its log: the public
 // events and the secrets that player heard. The shell belief comes from the
-// minimax player's belief module in Bend (sim/bend-mp/player/belief.bend), which
+// minimax player's belief module in Bend (sim/bend/player/belief.bend), which
 // enumerates the shell orders the log allows, with multiplicity. Nothing here
 // knows how a shot, a beer or an inverter changes the gun; it only marshals the
 // log into Bend (through ./player.ts) and reads marginals off the orders Bend

@@ -27,7 +27,7 @@ tapes=$(mktemp -d -t rust-mutants-XXXXXX)
 source "$here/keep.sh"
 trap 'keep "$tapes" "CI=true RUST_TAPES=$tapes RUST_SEARCH_ORACLE=$tapes/search cargo mutants <the same arguments>"' EXIT
 echo "== Bend tapes -> $tapes"
-nice -n 10 node "$root/sim/bend-mp/test/rust-tapes.mjs" \
+nice -n 10 node "$root/sim/bend/test/rust-tapes.mjs" \
   --seeds 1 --random 4 --items 3 --wild 3 --edge 1 --perturb 40 --dir "$tapes"
 echo "== Bend player analyses -> $tapes/search"
 bash "$here/search-oracle.sh" "$tapes/search" "${MUTANTS_TABLES:-2,3,4}"

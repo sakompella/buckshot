@@ -2,7 +2,7 @@
 // machine took: replays the logged moves as web/src/arena/replay.ts does and
 // keeps the chain of rules.answer calls that led to the final state (the
 // agent tools also call rules.answer on speculative games). Run from web/:
-//   bun ../sim/bend-mp/test/arena-sm-answers.ts DB K [stride|spread [OFFSET]]
+//   bun ../sim/bend/test/arena-sm-answers.ts DB K [stride|spread [OFFSET]]
 // stride (default) takes every stride-th match; spread takes one match per tournament first, across as many tournaments as K allows.
 // One JSON line per match: {id, name, seed, letters, config, answers, ...}.
 import { Database } from "bun:sqlite";

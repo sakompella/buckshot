@@ -15,7 +15,7 @@ terms. The chance events:
   load of a rated round counts, whoever's decisions are recorded.
 - Round 1's first seat, a coin flip. V: the mean round 1 result of each starter.
 - Item deals. Each granted item is a uniform draw from the items its seat may still get: under the per-seat cap and the
-  table cap of sim/bend-mp/domain.bend's ItemRules (rules.py, checked against Bend), rebuilt from the public events (a grant outside the rebuilt pool is an
+  table cap of sim/bend/domain.bend's ItemRules (rules.py, checked against Bend), rebuilt from the public events (a grant outside the rebuilt pool is an
   error). V: a logistic on both inventories, the health gap and who moves first after the deal, fitted on the state after
   each deal.
 - Item uses that show a shell: glass (the chamber), beer (the shell it ejects) and the phone (one later shell). Their V is the

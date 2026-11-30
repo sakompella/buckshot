@@ -2,7 +2,7 @@
 //! each leaf expression under a mapped case is wrapped in `br.arm(T, id, e)`
 //! per enclosing mapped case, and each `Bool.pick(T, c, a, b)` becomes
 //! `br.pick(T, id, c, a, b)`. Both are identities in Bend; the JS build's
-//! post-pass (sim/bend-mp/test/bend-trace.mjs) makes them push the ids.
+//! post-pass (sim/bend/test/bend-trace.mjs) makes them push the ids.
 //! `labels.json` lists the label of each id, as `B::label` gives it;
 //! `untimed.json` the labels of `[untimed]` defs.
 

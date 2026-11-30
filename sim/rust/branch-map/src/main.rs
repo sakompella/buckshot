@@ -30,7 +30,7 @@ impl Paths {
     fn new() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         Self {
-            bend: root.join("../bend-mp"),
+            bend: root.join("../bend"),
             rules: root.join("rules"),
         }
     }

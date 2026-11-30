@@ -174,7 +174,7 @@ Enter the dev shell. It provides the pinned Bend 2.0.40, bun, python3 and uv, an
 
 Run every gate. It is a heavy job, so run it through `dev heavy`.
 
-    dev heavy --mem 8G -- bash sim/bend-mp/check.sh
+    dev heavy --mem 8G -- bash sim/bend/check.sh
 
 It prints one line per gate, then PASS or FAIL, and exits nonzero on any failure. `FUZZ_GAMES` sets the games for each table size in the item fuzz. It fails at once if `FUZZ_SKIP` is exported, since that switches fuzz properties off. The gates, in order:
 
@@ -195,13 +195,13 @@ It prints one line per gate, then PASS or FAIL, and exits nonzero on any failure
 
 Run only the proof kernel.
 
-    bend sim/bend-mp/PROOF.bend --verdict
+    bend sim/bend/PROOF.bend --verdict
 
 It prints `ALL PROOFS CHECK` when every law checks. Bend 2.0.40 wants Lean 4.34.0 and builds its kernel itself when `BENDTT` is unset. The dev shell sets `BENDTT`, so nixpkgs' Lean is used as it is.
 
 Play matches and print win rates.
 
-    bend sim/bend-mp/main.bend
+    bend sim/bend/main.bend
 
 It plays one verbose 2-seat match, then 16,384 matches for each line, with 3 rounds per match. Every line uses the same 16,384 match seeds.
 

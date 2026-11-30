@@ -156,7 +156,7 @@ def verdicts(mutation: Mutation) -> tuple[str, str]:
     """(proof verdict, fuzz verdict): REJECTED, SURVIVED, or ERROR with detail."""
     bend = os.environ.get("BEND", "bend")
     with tempfile.TemporaryDirectory(prefix="buckshot-simple-mutation-") as temporary:
-        copy = Path(temporary) / "bend-mp"
+        copy = Path(temporary) / "bend"
         shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__"))
         target = copy / mutation.path
         target.write_text(apply(target.read_text(), mutation))

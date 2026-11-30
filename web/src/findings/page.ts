@@ -64,7 +64,7 @@ const reasoningNotes = `<div class="notes wide">
 </div>`;
 
 const STAGES: ReadonlyArray<readonly [string, string, string, string]> = [
-  ["sim/bend-mp", "Rules in Bend", "The one source of truth for the game.", "proved laws, planted-bug runs"],
+  ["sim/bend", "Rules in Bend", "The one source of truth for the game.", "proved laws, planted-bug runs"],
   ["sim/rust", "Rust search", "Looks 7 moves ahead. It plays, and it scores every model move.", "matches Bend on a golden set"],
   ["web/src/arena", "Arena", "Seeded deals in both seat orders, with cost and time per call.", "every match replays"],
   ["tools/arena/analysis", "Scoring", "Takes the luck of the deal out, then fits skill scores.", "seed bootstrap, independent recount"],

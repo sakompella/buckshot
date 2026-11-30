@@ -217,7 +217,7 @@ def verify_mutations(
             with tempfile.TemporaryDirectory(
                 prefix="buckshot-bend-mutation-"
             ) as temporary:
-                candidate = Path(temporary) / "bend-mp"
+                candidate = Path(temporary) / "bend"
                 shutil.copytree(
                     here,
                     candidate,

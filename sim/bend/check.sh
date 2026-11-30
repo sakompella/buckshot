@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gates for sim/bend-mp. One line per gate, then PASS or FAIL; exits nonzero on
+# Gates for sim/bend. One line per gate, then PASS or FAIL; exits nonzero on
 # any failure. Uses $BEND if set, else `bend` on PATH.
 set -uo pipefail
 

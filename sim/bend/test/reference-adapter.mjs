@@ -32,7 +32,7 @@ export const valueOf = (value, absent = null) => kind(value) === 'None' ? absent
 export const plain = value => JSON.parse(JSON.stringify(value));
 
 export async function buildReference() {
-  const dir = mkdtempSync(join(tmpdir(), 'bend-mp-core-'));
+  const dir = mkdtempSync(join(tmpdir(), 'bend-core-'));
   try {
     const source = process.env.BEND_REFERENCE_SOURCE ?? new URL('../ref/main.bend', import.meta.url).pathname;
     const output = join(dir, 'reference.mjs');

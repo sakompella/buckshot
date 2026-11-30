@@ -4,7 +4,7 @@ Research on Buckshot Roulette. A multiplayer rules library in Bend, agent tools,
 
 ## Rules
 
-- Bend (`sim/bend-mp/`) is the source of truth for the game rules.
+- Bend (`sim/bend/`) is the source of truth for the game rules.
 - TypeScript calls Bend exports and never re-implements rules.
 - The Rust evaluator (`sim/rust/`) is verified against Bend. Bend wins any disagreement.
 - `CONTEXT.md` defines the domain terms. Use them in code, comments and commit messages.
@@ -18,7 +18,7 @@ Research on Buckshot Roulette. A multiplayer rules library in Bend, agent tools,
 
 Run the checks for what you changed before you commit.
 
-- `sim/bend-mp/` runs `bash sim/bend-mp/check.sh`.
+- `sim/bend/` runs `bash sim/bend/check.sh`.
 - `sim/rust/` runs `cargo test` and `cargo test --no-default-features --features f32,seats-2-4` from `sim/rust/`. Run `bash sim/rust/check.sh` for Bend parity. Never use `--all-features` (see `sim/rust/features.sh`). Install the hook once per clone with `bash sim/rust/install-hooks.sh`.
 - `web/` runs `bun run lint`, `bun run typecheck` and `bun run test` from `web/`. Never run bare `bun test`. The script builds the rules and sets the test code id.
 - `tools/` runs `nix build .#checks.x86_64-linux.arena-python`. It covers ruff check, ruff format, ty and the tests.

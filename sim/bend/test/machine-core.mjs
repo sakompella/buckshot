@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { config, round, list, array, kind, seat, tag, plain, requestJSON, maybe, machineJam } from './reference-adapter.mjs';
 import { loadModels, lockstep, nil, normalize, ring } from './machine-items-lib.mjs';
 
-const { M, R, close } = await loadModels('bend-mp-machine-core-');
+const { M, R, close } = await loadModels('bend-machine-core-');
 try {
   const { compare, boundaries } = lockstep(M, R);
   const replay = (c, tape) => {

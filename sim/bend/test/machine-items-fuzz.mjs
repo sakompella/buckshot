@@ -14,7 +14,7 @@ const MAX_STEPS = Number(process.env.FUZZ_STEPS ?? 50);
 const COMPLETE_PER_TABLE = Number(process.env.FUZZ_COMPLETE ?? Math.ceil(GAMES_PER_TABLE / 20));
 const COMPLETE_STEPS = Number(process.env.FUZZ_COMPLETE_STEPS ?? 10000);
 
-const { M, R, A, close } = await loadModels('bend-mp-item-fuzz-', { abstract: true });
+const { M, R, A, close } = await loadModels('bend-item-fuzz-', { abstract: true });
 const mapped = state => A.ref(state);
 const { random, randomConfig, answerFor, shuffled } = makeRandom(0x66757a7a);
 

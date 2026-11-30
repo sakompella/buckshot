@@ -62,7 +62,7 @@ def probe.ends() -> List<&2, D.Request>:
   [D.Finished{}, D.Stuck{}]
 `;
 
-const dir = mkdtempSync(join(tmpdir(), 'bend-mp-domain-'));
+const dir = mkdtempSync(join(tmpdir(), 'bend-domain-'));
 copyFileSync(new URL('../domain.bend', import.meta.url).pathname, join(dir, 'domain.bend'));
 writeFileSync(join(dir, 'probe.bend'), probe);
 const build = spawnSync(process.env.BEND ?? 'bend', [join(dir, 'probe.bend'), '-o', join(dir, 'probe.mjs')], { encoding: 'utf8' });

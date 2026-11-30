@@ -63,7 +63,7 @@ The cutoff estimate normalizes effective health over living players. One HP is 1
 
 Build with the pinned dev shell, from the repository root:
 
-    nix develop -c bend sim/bend-mp/player/main.bend -o /tmp/buckshot-player.mjs
+    nix develop -c bend sim/bend/player/main.bend -o /tmp/buckshot-player.mjs
 
 The default export is the Bend export table, as in `../web.bend`. Call `analyse`, `choose` and `regret` from that table. Constructors are bare in the JavaScript build (`Seat1`, `Shoot`), whatever module defines them. JavaScript callers only marshal values and call exports. They do not rebuild rules or beliefs. The player is not wired into the web table or the arena's play. The analysis scripts call it through `../analysis.bend` (`web/src/analysis/player.ts`). Since constructors are bare, a board or config from the rules build passes in unchanged.
 
@@ -71,7 +71,7 @@ The default export is the Bend export table, as in `../web.bend`. Call `analyse`
 
 Inside `nix develop`, from the repository root:
 
-    nice -n 10 bun sim/bend-mp/test/player.mjs
+    nice -n 10 bun sim/bend/test/player.mjs
 
 `check.sh` runs it as a gate. It plays seeded random games of the simple machine and takes every choice point as a position, built from the mover's own log. On those positions it checks:
 

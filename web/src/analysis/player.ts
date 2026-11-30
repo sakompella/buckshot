@@ -11,14 +11,14 @@ import type { Game } from "../bend.ts";
 import { GameEvent, Item, Move, Seat, Secret } from "../domain.ts";
 import type { GameEvent as Event, LearnedSecret, SeatCount } from "../domain.ts";
 
-// The minimax player (sim/bend-mp/player/) for the analysis scripts,
-// through its export table sim/bend-mp/analysis.bend. Constructors are bare in
+// The minimax player (sim/bend/player/) for the analysis scripts,
+// through its export table sim/bend/analysis.bend. Constructors are bare in
 // both Bend builds, so the board and config the rules build returns pass into
 // it unchanged. This module only marshals: a player's own log
 // and the public board go into Bend, shell orders and analyses come out. The
 // machine state, with its hidden gun, never enters.
 
-const PLAYER_SOURCE = fileURLToPath(new URL("../../../sim/bend-mp/analysis.bend", import.meta.url));
+const PLAYER_SOURCE = fileURLToPath(new URL("../../../sim/bend/analysis.bend", import.meta.url));
 
 interface PlayerExports {
   readonly analyse: (position: BendNode, depth: number, budget: number, reload: BendNode, memo: BendNode) => BendNode;

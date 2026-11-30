@@ -1,4 +1,4 @@
-"""Rule constants the analyses share. Bend owns the rules (sim/bend-mp/domain.bend); test_rules.py checks these against it."""
+"""Rule constants the analyses share. Bend owns the rules (sim/bend/domain.bend); test_rules.py checks these against it."""
 
 ROUNDS = (1, 2, 3)
 PRIZES = (70_000, 75_000, 80_000)

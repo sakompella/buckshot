@@ -32,7 +32,7 @@ tapes=$(mktemp -d -t rust-arena-XXXXXX)
 source "$here/keep.sh"
 trap 'keep "$tapes" "RUST_TAPES=$tapes cargo test --release --no-default-features --features f64,seats-2-4 --test tapes -- --include-ignored --nocapture"' EXIT
 echo "== $matches recorded arena matches -> $tapes"
-nice -n 10 node "$root/sim/bend-mp/test/rust-tapes.mjs" --seeds 1 --arena "$matches" --spread --db "$db" --dir "$tapes"
+nice -n 10 node "$root/sim/bend/test/rust-tapes.mjs" --seeds 1 --arena "$matches" --spread --db "$db" --dir "$tapes"
 
 cd "$here"
 echo "== tape replay, f64 seats-2-4"

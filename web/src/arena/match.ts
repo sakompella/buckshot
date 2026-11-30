@@ -47,7 +47,7 @@ const context = BACKGROUND_CONTEXT;
 
 /**
  * What each item and the reload do, as facts with no advice. Checked line by line against `item.effect` in
- * sim/bend-mp/sm/main.bend and the use and steal checks in sm/items.bend; it must change when they do. The prizes
+ * sim/bend/sm/main.bend and the use and steal checks in sm/items.bend; it must change when they do. The prizes
  * come from Bend; test/rules-constants.test.ts checks the handsaw damage and the phone range.
  */
 const ITEM_FACTS = [

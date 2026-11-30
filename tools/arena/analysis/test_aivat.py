@@ -134,7 +134,7 @@ def enumerated(
     other: frozenset[int],
     truth: tuple[bool, ...],
 ) -> tuple[frozenset[int], int, int, float]:
-    """By enumeration of every order of `live` live shells among `remaining`, the chamber flipped when `inverted` (the inverter: sim/bend-mp/ref/main.bend):
+    """By enumeration of every order of `live` live shells among `remaining`, the chamber flipped when `inverted` (the inverter: sim/bend/ref/main.bend):
     the positions certain in the orders the mover's clues allow and the fewest and most live shells left in them (the knowledge file's private_known,
     private_live_min and private_live_max), and the chamber's live chance given both players' clues of `truth`."""
     orders = [

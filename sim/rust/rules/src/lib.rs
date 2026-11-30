@@ -1,4 +1,4 @@
-//! The Buckshot simple machine (`sim/bend-mp/simple/`), mirrored from Bend.
+//! The Buckshot simple machine (`sim/bend/simple/`), mirrored from Bend.
 //!
 //! Bend is the source of truth: every function here follows one Bend def,
 //! and each match arm starts with `branch!` naming the Bend branch it

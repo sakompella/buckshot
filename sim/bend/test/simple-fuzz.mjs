@@ -18,7 +18,7 @@ const MAX_STEPS = Number(process.env.FUZZ_STEPS ?? 60);
 const COMPLETE_PER_TABLE = Number(process.env.FUZZ_COMPLETE ?? Math.ceil(GAMES_PER_TABLE / 20));
 const COMPLETE_STEPS = Number(process.env.FUZZ_COMPLETE_STEPS ?? 10000);
 
-const dir = mkdtempSync(join(tmpdir(), 'bend-mp-simple-fuzz-'));
+const dir = mkdtempSync(join(tmpdir(), 'bend-simple-fuzz-'));
 const bridge = build(dir, 'bridge', '../simple-abstract.bend'), abstract = build(dir, 'abstract', '../abstract.bend');
 const SA = (await import(bridge)).default, A = (await import(abstract)).default;
 const N = name => SA[`simple/main:${name}`], M = name => SA[`sm/main:${name}`], D = name => SA[`domain:${name}`];

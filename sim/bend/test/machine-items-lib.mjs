@@ -43,7 +43,7 @@ export const normalize = value => JSON.parse(JSON.stringify(value));
 
 // Bend's item order (domain.bend item.order), the item list of every test.
 export const items = await (async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bend-mp-items-'));
+  const dir = mkdtempSync(join(tmpdir(), 'bend-items-'));
   try {
     const D = (await import(build(dir, 'domain', '../domain.bend'))).default;
     return array(normalize(D['item.order']())).map(item => item.$);

@@ -12,7 +12,7 @@ import { build, makeRandom, menu, positions, sockets } from './machine-items-lib
 const GAMES = Number(process.env.PLAYER_GAMES ?? 2);
 const WIN = 1000000;
 
-const dir = mkdtempSync(join(tmpdir(), 'bend-mp-player-'));
+const dir = mkdtempSync(join(tmpdir(), 'bend-player-'));
 const P = (await import(build(dir, 'player', '../player/main.bend'))).default;
 rmSync(dir, { recursive: true });
 const S = name => P[`../simple/main:${name}`], D = name => P[`../domain:${name}`], X = name => P[`search:${name}`];

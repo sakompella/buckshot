@@ -18,7 +18,7 @@
 //
 // Each tape has a sibling <tape>.manifest.json: mode, seeds, settings, games,
 // steps, capped games, lines, Bend's item order and default round, and a sha256
-// over every .bend file under sim/bend-mp.
+// over every .bend file under sim/bend.
 //
 // A step line: {game, step, config (step 0 only), state, request,
 //   event: {kind: "Draw"|"Choice", n}, next, notes}. n is the answer fed to
@@ -58,7 +58,7 @@ const bendSources = () => {
 };
 const sources = bendSources();
 
-const dir = mkdtempSync(join(tmpdir(), 'bend-mp-rust-tapes-'));
+const dir = mkdtempSync(join(tmpdir(), 'bend-rust-tapes-'));
 const SA = (await import(build(dir, 'bridge', '../simple-abstract.bend'))).default;
 const N = name => SA[`simple/main:${name}`], M = name => SA[`sm/main:${name}`];
 

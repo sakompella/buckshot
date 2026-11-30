@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plant realistic item bugs in a temp copy of sim/bend-mp and require the item
+"""Plant realistic item bugs in a temp copy of sim/bend and require the item
 law fuzz (test/machine-items-fuzz.mjs) to fail on each one."""
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ MUTATIONS = (
 def run_fuzz(mutation: Mutation, env: dict[str, str] | None = None) -> tuple[str, str]:
     """Return (property that caught the bug, or "SURVIVED"/"ERROR", detail)."""
     with tempfile.TemporaryDirectory(prefix="buckshot-fuzz-mutation-") as temporary:
-        copy = Path(temporary) / "bend-mp"
+        copy = Path(temporary) / "bend"
         shutil.copytree(
             HERE,
             copy,

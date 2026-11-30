@@ -8,7 +8,7 @@ import type { Rng } from "./rng.ts";
 
 // Drives a match between controllers. Draws come from the seeded Rng. An AI
 // seat (Story or DoN) decides through the same Bend entry points the simulator
-// driver uses (sim/bend-mp/driver.bend); its memory is an opaque Bend value
+// driver uses (sim/bend/driver.bend); its memory is an opaque Bend value
 // held in the Progress, and each seat draws coins from its own stream.
 
 export const Controller = Schema.Literals(["Human", "Story", "DoN", "Agent"]);

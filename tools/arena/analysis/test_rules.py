@@ -9,7 +9,7 @@ from pathlib import Path
 
 import rules
 
-DOMAIN = Path(__file__).resolve().parents[3] / "sim/bend-mp/domain.bend"
+DOMAIN = Path(__file__).resolve().parents[3] / "sim/bend/domain.bend"
 
 READ = """const D = (await import(process.argv[1])).default;
 const list = (xs) => (xs.$ === "Con" ? [xs.head, ...list(xs.tail)] : []);

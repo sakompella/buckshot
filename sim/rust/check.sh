@@ -18,7 +18,7 @@ tapes=$(mktemp -d -t rust-parity-XXXXXX)
 source "$here/keep.sh"
 trap 'keep "$tapes" "RUST_TAPES=$tapes RUST_SEARCH_ORACLE=$tapes/search (or $tapes/search-2 for seats-2) cargo test --release --no-default-features --features <the failing features> -- --include-ignored --nocapture"' EXIT
 echo "== Bend tapes -> $tapes"
-nice -n 10 node "$root/sim/bend-mp/test/rust-tapes.mjs" \
+nice -n 10 node "$root/sim/bend/test/rust-tapes.mjs" \
   --seeds 1,2 --random 12 --items 8 --wild 8 --edge 2 --perturb 150 --dir "$tapes"
 echo "== Bend player analyses -> $tapes/search, $tapes/search-2"
 bash "$here/search-oracle.sh" "$tapes/search"
@@ -40,7 +40,7 @@ cargo branch-map check
 
 echo "== Bend branch traces"
 cargo branch-map instrument "$tapes/traced"
-nice -n 10 node "$root/sim/bend-mp/test/bend-trace.mjs" "$tapes/traced" "$tapes"/*.jsonl
+nice -n 10 node "$root/sim/bend/test/bend-trace.mjs" "$tapes/traced" "$tapes"/*.jsonl
 
 # Each table build replays the tapes; seats-2 skips the wider tables' games and
 # reads the two-seat search oracle. The ignored tests are the ones that need
