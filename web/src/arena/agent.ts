@@ -2,6 +2,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
 
 import { Letter } from "../players.ts";
+import { BOTS } from "./config-catalogue.ts";
 
 // The arena's agents are A to D. Each is one model on its own endpoint and plays
 // as the player of its letter, Player A for agent A, wherever it sits. Each match
@@ -34,6 +35,6 @@ export type EngineSeat = typeof EngineSeat.Type;
 export const isEngine = Schema.is(EngineSeat);
 
 /** What can sit at one position: an agent by its letter, a bot, a human at a terminal, or an engine. */
-export const SeatSpec = Schema.Union([AgentId, Schema.Literals(["DoN", "Story", "Human"]), EngineSeat]);
+export const SeatSpec = Schema.Union([AgentId, Schema.Literals([...BOTS, "Human"]), EngineSeat]);
 
 export type SeatSpec = typeof SeatSpec.Type;

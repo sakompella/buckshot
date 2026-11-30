@@ -12,3 +12,11 @@ def splice_between_markers(path: Path, name: str, body: str) -> None:
     path.write_text(
         head + start + "\n" + body.strip("\n") + "\n" + end + rest.partition(end)[2]
     )
+
+
+def publish(text: str, doc: Path | None, marker: str) -> None:
+    """Prints `text`, or with a doc file replaces what lies between its `marker` markers."""
+    if doc is None:
+        print(text)
+    else:
+        splice_between_markers(doc, marker, text)

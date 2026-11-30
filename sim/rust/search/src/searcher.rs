@@ -3,11 +3,12 @@
 //! bit; [`BoundedV1`] is the box search of a new, versioned mode.
 
 use buckshot_rules::Table;
+use buckshot_rules::view::Heard;
 use rayon::ThreadPool;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::belief::build;
-use crate::position::{Heard, ParseError, Position, parse};
+use crate::position::{ParseError, Position, parse};
 use crate::search::{Mode, run};
 use crate::types::{Analysis, Limits, Memo, Pruning, Refusal, Reload};
 

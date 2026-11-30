@@ -40,7 +40,7 @@ pub struct SeatRecord {
 }
 
 impl SeatRecord {
-    /// The seat that [`players_seat`] reads for a seat missing from the ring.
+    /// The record a seat missing from the ring reads as (`seat.found`).
     pub const FRESH: Self = Self {
         health: 100,
         jam: Jam::Free,
@@ -54,7 +54,7 @@ pub type Players = Ring<SeatRecord>;
 
 /// `players.seat` with `seat.found`: a seat missing from the ring reads as a fresh seat.
 #[must_use]
-pub fn players_seat(players: &Players, seat: Seat) -> SeatRecord {
+pub(crate) fn players_seat(players: &Players, seat: Seat) -> SeatRecord {
     if let Some(record) = players.get(seat) {
         branch!(B::SmStateSeatFoundSome);
         record

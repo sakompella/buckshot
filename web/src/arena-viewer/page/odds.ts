@@ -1,10 +1,11 @@
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeConfig, describeModel, splitKey } from "../../arena/config-catalogue.ts";
 import { ODDS_BINS } from "../aggregates.ts";
 import type { ConfigOdds, ShotTally } from "../aggregates.ts";
 import { linScale } from "../../charts/scales.ts";
 import { anchorId, chartWidth, lineKeyView, tippedDot } from "./charts.ts";
-import { baseName, baseOrder, byEffort, colorOf, dashOf, effortLabel, groupBy, labelOf, splitKey } from "./data.ts";
+import { baseOrder, byEffort, colorOf, dashOf, groupBy } from "./data.ts";
 import { memoLast } from "./derived.ts";
 import type { Message } from "./model.ts";
 
@@ -83,7 +84,7 @@ const KEYED_BELOW = 480;
 const spotText = (lines: ReadonlyArray<OddsLine>, bin: number, isSameSpot: (share: number) => boolean): string =>
   `chance live ${ODDS_BINS[bin]?.label}: ` +
   lines
-    .flatMap(({ key, points }) => points.filter((point) => point.bin === bin && isSameSpot(point.share)).map(({ self, shots, share }) => `${labelOf(key)} · ${self} of ${shots} shots at itself (${Math.round(share * 100)}%)`))
+    .flatMap(({ key, points }) => points.filter((point) => point.bin === bin && isSameSpot(point.share)).map(({ self, shots, share }) => `${describeConfig(...splitKey(key)).label} · ${self} of ${shots} shots at itself (${Math.round(share * 100)}%)`))
     .join("; ");
 
 const panelView = (h: H, model: string, lines: ReadonlyArray<OddsLine>, width: number): Html => {
@@ -118,7 +119,7 @@ const panelView = (h: H, model: string, lines: ReadonlyArray<OddsLine>, width: n
           ? []
           : [
               h.path([h.D(`M${x.at(points.at(-1)?.bin ?? 0) + 3},${y.at(points.at(-1)?.share ?? 0)} L${width - right + 6},${labelYs[index] ?? 0} h2`), h.Fill("none"), h.Stroke(color), h.StrokeOpacity("0.6")], []),
-              h.text([h.X(String(width - right + 10)), h.Y(String((labelYs[index] ?? 0) + 4)), h.Style({ fill: color }), h.Class("small")], [effortLabel(model, effort)]),
+              h.text([h.X(String(width - right + 10)), h.Y(String((labelYs[index] ?? 0) + 4)), h.Style({ fill: color }), h.Class("small")], [describeConfig(model, effort).effortLabel]),
             ]),
       ]),
     ],
@@ -127,14 +128,14 @@ const panelView = (h: H, model: string, lines: ReadonlyArray<OddsLine>, width: n
   // The dots stay out of the tab order (there are hundreds); this list gives screen readers the same numbers.
   const summary = h.ul(
     [h.Class("sr")],
-    lines.map(({ effort, points }) => h.li([], [`${effortLabel(model, effort)}: ${points.map(({ bin, self, shots }) => `chance live ${ODDS_BINS[bin]?.label}, ${self} of ${shots} shots at itself`).join("; ")}`])),
+    lines.map(({ effort, points }) => h.li([], [`${describeConfig(model, effort).effortLabel}: ${points.map(({ bin, self, shots }) => `chance live ${ODDS_BINS[bin]?.label}, ${self} of ${shots} shots at itself`).join("; ")}`])),
   );
 
-  return isKeyedBelow ? h.div([], [chart, summary, lineKeyView(h, lines.map(({ effort }) => ({ label: effortLabel(model, effort), color, dash: dashOf(effort) })))]) : h.div([], [chart, summary]);
+  return isKeyedBelow ? h.div([], [chart, summary, lineKeyView(h, lines.map(({ effort }) => ({ label: describeConfig(model, effort).effortLabel, color, dash: dashOf(effort) })))]) : h.div([], [chart, summary]);
 };
 
 export const droppedText = (keys: ReadonlyArray<string>): string =>
-  [...groupBy(keys, (key) => splitKey(key)[0])].map(([model, own]) => `${baseName(model)} ${own.map((key) => effortLabel(model, splitKey(key)[1])).join(", ")}`).join(" · ");
+  [...groupBy(keys, (key) => splitKey(key)[0])].map(([model, own]) => `${describeModel(model).label} ${own.map((key) => describeConfig(model, splitKey(key)[1]).effortLabel).join(", ")}`).join(" · ");
 
 export const oddsView = (h: H, odds: ReadonlyArray<ConfigOdds>, kept: ReadonlySet<string>, width: number, content: number): Html => {
   const panels = oddsPanels(talliesOf(odds, kept));
@@ -148,7 +149,7 @@ export const oddsView = (h: H, odds: ReadonlyArray<ConfigOdds>, kept: ReadonlySe
       h.p([h.Class("sub")], ["How often each config shoots itself, by the chance that the chambered shell is live, going by the player's own count of the shells. One panel per model, one line per effort. Only shots with no clue from the magnifying glass or the burner phone count."]),
       panels.length === 0
         ? h.div([h.Class("empty")], ["No config in this filter has enough shots."])
-        : h.div([h.Class("chartrow")], panels.map(({ model, lines }) => h.figure([], [h.h4([], [baseName(model)]), panelView(h, model, lines, figure)]))),
+        : h.div([h.Class("chartrow")], panels.map(({ model, lines }) => h.figure([], [h.h4([], [describeModel(model).label]), panelView(h, model, lines, figure)]))),
       dropped.length === 0 ? h.empty : h.p([h.Class("k dropped")], [`Left out for too few shots: ${droppedText(dropped)}.`]),
     ],
   );

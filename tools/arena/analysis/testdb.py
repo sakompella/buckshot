@@ -3,7 +3,11 @@
 import json
 import sqlite3
 import sys
+from collections.abc import Generator
+from contextlib import closing, contextmanager
 from pathlib import Path
+
+from database_set import Paths
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "arena"))
@@ -15,6 +19,17 @@ REGRET = CREATE_REGRET + ";"
 PLACEHOLDER = {"INTEGER": 0, "REAL": 0.0}
 
 
+def paths(directory: Path) -> Paths:
+    """The analysis database set of a test directory, each member's file named after it."""
+    return Paths(
+        directory / "buckshot.sqlite",
+        directory / "regret.sqlite",
+        directory / "knowledge.sqlite",
+        directory / "certain-mistakes.sqlite",
+        directory / "luck.sqlite",
+    )
+
+
 def database(path: Path | str, *ddl: str) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     for script in ddl:
@@ -23,6 +38,13 @@ def database(path: Path | str, *ddl: str) -> sqlite3.Connection:
         "PRAGMA foreign_keys = OFF"
     )  # schema.sql turns them on; a test fills only the tables it reads
     return db
+
+
+@contextmanager
+def written(path: Path, *ddl: str) -> Generator[sqlite3.Connection]:
+    """A test database file, committed and closed when the block ends."""
+    with closing(database(path, *ddl)) as db, db:
+        yield db
 
 
 def insert(db: sqlite3.Connection, table: str, **cols) -> None:

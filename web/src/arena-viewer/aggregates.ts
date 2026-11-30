@@ -1,10 +1,11 @@
 import { Match, Schema } from "effect";
 
+import { keyOf } from "../arena/config-catalogue.ts";
 import { BOOTSTRAP_DRAWS } from "../arena/bootstrap.ts";
 
 import { CertainRate, Consistency, ITEMS, NO_GAP } from "./api.ts";
 import type { Decisions, Seat } from "./api.ts";
-import { addTo, blockRate, blocksOf, groupBy, keyOf, MIN_BLOCKS_FOR_INTERVAL, meanOf, regretStats, roundResults, sumOf } from "./page/data.ts";
+import { addTo, blockRate, blocksOf, groupBy, MIN_BLOCKS_FOR_INTERVAL, meanOf, regretStats, roundResults, sumOf } from "./page/data.ts";
 import type { BlockTally, SeatFull } from "./page/data.ts";
 import { headlineRatings, playAndMoveRatings } from "./page/play-and-moves.ts";
 import { ANCHOR, fittedRatings, INTERVAL_LEVEL, pairsOf as completedPairsOf, pooledRatings } from "./page/ratings.ts";

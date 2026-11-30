@@ -194,7 +194,8 @@ server (`vite preview`, a static host) says the page needs the arena data.
 (`web/dist`: run `bun run build` first) and its API over the arena
 analysis database (`scripts/arena-import.ts` builds it) at http://127.0.0.1:8790/ by default (see Private API above).
 With `--luck` (the file `tools/arena/analysis/aivat.py --out` writes) the leaderboard also shows the luck-adjusted Round
-Elo. `bun run dev` forwards `/api` to a viewer on that port, so the arena pages work in
+Elo. The viewer and the export refuse a knowledge, certain-mistakes or luck database whose provenance table
+(`src/arena-viewer/provenance.ts`) records another analysis database or regret file than the ones they read. `bun run dev` forwards `/api` to a viewer on that port, so the arena pages work in
 development while one runs.
 
 The Arena page is one long page in five groups, in this order (`Group` and `Section` in `src/arena-viewer/page/model.ts` are the list):

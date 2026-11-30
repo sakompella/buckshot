@@ -6,11 +6,11 @@ import { parseArgs } from "node:util";
 import { Database } from "bun:sqlite";
 import { Option, Result, Schema } from "effect";
 
+import { describeModel } from "../src/arena/config-catalogue.ts";
 import type { AgentSource } from "../src/agent/view.ts";
 import { certainAt, emptyLedger, itemMoveOf, knowledgeOf, knownText, ledgerMismatch, ledgerStep, loadLog, positionKeys, relativeText, shotOf, stolenClue } from "../src/analysis/knowledge.ts";
 import type { Knowledge, Ledger } from "../src/analysis/knowledge.ts";
 import { loadPlayer } from "../src/analysis/player.ts";
-import { shortName } from "../src/arena-viewer/page/data.ts";
 import { MoveLine, RunManifest } from "../src/arena/runlog.ts";
 import { GameEvent, Secret } from "../src/domain.ts";
 import type { Seat } from "../src/domain.ts";
@@ -19,6 +19,7 @@ import type { Letter } from "../src/players.ts";
 import { eventText, secretText } from "../src/text.ts";
 import { replayOf } from "../src/arena/replay.ts";
 import { assertCurrentImport } from "../src/analysis/importer-hash.ts";
+import { fingerprintOf, writeProvenance } from "../src/arena-viewer/provenance.ts";
 
 // Rebuilds every agent decision's own information from the analysis database
 // and writes it to a separate database: the shell
@@ -30,6 +31,7 @@ import { assertCurrentImport } from "../src/analysis/importer-hash.ts";
 //   bun scripts/arena-knowledge.ts --db <buckshot.sqlite> --trace <match name>
 //   bun scripts/arena-knowledge.ts --db <buckshot.sqlite> --verify [--limit N]
 //
+// --out records the analysis database it was built from (src/arena-viewer/provenance.ts), unless --limit cuts it short.
 // --trace prints one match's decisions with the knowledge rebuilt at each.
 // --verify checks, without writing, that the true gun is always one of the
 // orders the player's log allows. It reads the hidden gun only for that check.
@@ -105,7 +107,7 @@ interface DecisionRow {
 const kindOf = (seats: ReadonlyArray<SeatRow>): string => {
   const models = [...new Set(seats.map((seat) => seat.model ?? ""))];
 
-  return models.length === 1 ? `${shortName(models[0] ?? "")} efforts` : "Cross-model";
+  return models.length === 1 ? `${describeModel(models[0] ?? "").compactLabel} efforts` : "Cross-model";
 };
 
 const matches = source
@@ -128,6 +130,8 @@ const out = args.out === undefined ? undefined : (() => {
   const db = new Database(resolve(args.out), { create: true, strict: true });
   db.run("PRAGMA journal_mode = WAL");
   db.run(readFileSync(new URL("../src/analysis/knowledge.sql", import.meta.url), "utf8"));
+
+  if (args.limit === undefined) { writeProvenance(db, { main: fingerprintOf(source, "main") }); }
 
   return db;
 })();

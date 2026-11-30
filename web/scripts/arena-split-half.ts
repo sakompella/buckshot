@@ -3,8 +3,9 @@ import { parseArgs } from "node:util";
 
 import { Console, Effect, Schema } from "effect";
 
+import { keyOf } from "../src/arena/config-catalogue.ts";
 import { openArena } from "../src/arena-viewer/load.ts";
-import { groupBy, keyOf, meanOf, withPotShares } from "../src/arena-viewer/page/data.ts";
+import { groupBy, meanOf, withPotShares } from "../src/arena-viewer/page/data.ts";
 import type { SeatFull } from "../src/arena-viewer/page/data.ts";
 import { MOVES_BELOW, playAndMoveRatings } from "../src/arena-viewer/page/play-and-moves.ts";
 import { fittedRatings, INTERVAL_Z, pairsOf } from "../src/arena-viewer/page/ratings.ts";

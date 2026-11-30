@@ -15,13 +15,15 @@ import random
 import subprocess
 import unittest
 from collections import defaultdict
+from contextlib import closing
 from pathlib import Path
 
 import aivat
 import bt
 import numpy as np
 from configs import config_label
-from load import DB, connect, round_winners
+from database_set import Paths, read_only
+from load import round_winners
 
 REPO = Path(__file__).resolve().parents[3]
 RATINGS = REPO / "web/src/arena-viewer/page/ratings.ts"
@@ -31,16 +33,17 @@ TOLERANCE = 1e-6  # Elo points; on the real matches the two fits agree to about 
 
 def from_database() -> list[tuple[str, str, float, float]] | None:
     """Every scored two-seat match as (first entrant, second entrant, rounds, the first's round wins), or None without the database."""
-    if not Path(DB).is_file():
+    path = Paths.under().main
+    if not path.is_file():
         return None
-    db = connect(DB)
-    winners = round_winners(db)
-    seats: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
-    for match, position, player, name in db.execute(
-        """SELECT s.match_id, s.position, s.player, e.name FROM match_seats s JOIN entrants e ON e.id = s.entrant_id
-           JOIN matches m ON m.id = s.match_id WHERE m.status = 'completed' AND m.disposition IS NULL ORDER BY s.match_id, s.position"""
-    ):
-        seats[match].append((position, player, name))
+    with closing(read_only(path)) as db:
+        winners = round_winners(db)
+        seats: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+        for match, position, player, name in db.execute(
+            """SELECT s.match_id, s.position, s.player, e.name FROM match_seats s JOIN entrants e ON e.id = s.entrant_id
+               JOIN matches m ON m.id = s.match_id WHERE m.status = 'completed' AND m.disposition IS NULL ORDER BY s.match_id, s.position"""
+        ):
+            seats[match].append((position, player, name))
     out = []
     for match, found in seats.items():
         won = winners.get(match, {})
@@ -54,7 +57,6 @@ def from_database() -> list[tuple[str, str, float, float]] | None:
                     float(sum(w == first[1] for w in won.values())),
                 )
             )
-    db.close()
     return out
 
 

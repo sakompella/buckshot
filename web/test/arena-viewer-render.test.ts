@@ -5,8 +5,9 @@ import { AsyncData, Scene } from "foldkit";
 import type { Html } from "foldkit/html";
 import { modifyFields } from "foldkit/struct";
 
+import { splitKey } from "../src/arena/config-catalogue.ts";
 import { configSummaries, pairsOf } from "../src/arena-viewer/aggregates.ts";
-import { splitKey, withPotShares } from "../src/arena-viewer/page/data.ts";
+import { withPotShares } from "../src/arena-viewer/page/data.ts";
 import { LUCK_ELO } from "../src/arena-viewer/page/derived.ts";
 import { Message } from "../src/arena-viewer/page/model.ts";
 import type { Loaded } from "../src/arena-viewer/page/model.ts";

@@ -26,11 +26,11 @@ terms. The chance events:
   searched get them.
 
 Every V is fitted out of fold, five folds by seed, so no round is corrected by a model that saw it. The output database holds
-per match and player the sum of that player's corrections over the match's rounds; the viewer adds it to the player's round wins
-before the Round Elo fit (web/src/arena-viewer/page/ratings.ts). With --doc FILE the method's tables replace the text between the
-luck markers of that file.
+per match and player the sum of that player's corrections over the match's rounds, and the analysis database and regret file it
+was read from (database_set.py); the viewer adds it to the player's round wins before the Round Elo fit
+(web/src/arena-viewer/page/ratings.ts). With --doc FILE the method's tables replace the text between the luck markers of that file.
 
-    python3 tools/arena/analysis/aivat.py [--db PATH] [--knowledge PATH] [--regret PATH] [--out derived/luck.sqlite] [--doc FILE]
+    python3 tools/arena/analysis/aivat.py [--analysis DIR] [--db PATH] [--knowledge PATH] [--regret PATH] [--out derived/luck.sqlite] [--doc FILE]
 """
 
 import argparse
@@ -38,18 +38,21 @@ import bisect
 import json
 import sqlite3
 from collections import Counter, defaultdict
+from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 import boot
 import bt
+import database_set
 import numpy as np
 import pandas as pd
 from configs import config_label
-from docs import splice_between_markers
+from database_set import live_chance
+from docs import publish
 from fmt import table
-from load import DB, connect, require_current, round_one_starters, round_winners
-from regret import DERIVED, PRODUCTION, run_of
+from load import round_one_starters, round_winners
 from rules import DECK, ITEMS, ON_TABLE, PER_SEAT, SAW_DAMAGE
 from scipy import stats
 from sklearn.ensemble import (
@@ -217,9 +220,8 @@ class Data:
     deals: pd.DataFrame
 
 
-def read(db_path: str, knowledge_path: str, regret_path: str) -> Data:
-    """The rated matches; each decision carries the search's best and chosen values (B, Q, round win chances) when the regret file scored it."""
-    db, kn = connect(db_path), connect(knowledge_path)
+def read(db: sqlite3.Connection) -> Data:
+    """The rated matches of a set; each decision carries the search's best and chosen values (B, Q, round win chances) when the regret file scored it."""
     starters, winners = round_one_starters(db), round_winners(db)
     seats = defaultdict(list)
     for row in db.execute(
@@ -258,12 +260,12 @@ def read(db_path: str, knowledge_path: str, regret_path: str) -> Data:
     ids = set(matches.match_id)
     dec = pd.read_sql(
         "SELECT match_id, ordinal, player, round, remaining, private_known, private_orders, private_live_min, private_live_max, private_live_json, shot, sawed, item,"
-        " health_json, own_items_json, opponent_items_json FROM decisions",
-        kn,
+        " health_json, own_items_json, opponent_items_json FROM knowledge.decisions",
+        db,
     )
     search = pd.read_sql(
-        "SELECT match_id, ordinal, best_score / 1e6 B, chosen_score / 1e6 Q FROM regret WHERE status = 'searched'",
-        connect(regret_path),
+        "SELECT match_id, ordinal, best_score / 1e6 B, chosen_score / 1e6 Q FROM regret.regret WHERE status = 'searched'",
+        db,
     )
     dec = (
         dec[dec.match_id.isin(ids)]
@@ -308,7 +310,7 @@ def read(db_path: str, knowledge_path: str, regret_path: str) -> Data:
     for t in dec[dec.item == "Inverter"].itertuples():
         inverters[t.match_id].append(t.ordinal)
     clues = pd.read_sql(
-        "SELECT match_id, ordinal, player, position, shell FROM clues", kn
+        "SELECT match_id, ordinal, player, position, shell FROM knowledge.clues", db
     )
     grants, deals = deals_of(db, dict(zip(matches.match_id, matches.mi)))
     return Data(
@@ -323,6 +325,14 @@ def read(db_path: str, knowledge_path: str, regret_path: str) -> Data:
         grants,
         deals,
     )
+
+
+def live_chances(decisions: pd.DataFrame) -> list[float]:
+    """Each decision's P(live) from its player's own information, NaN where its belief allows no order."""
+    return [
+        np.nan if (p := live_chance(lives, orders)) is None else float(p)
+        for lives, orders in zip(decisions.private_live_json, decisions.private_orders)
+    ]
 
 
 def shots_of(d: Data) -> pd.DataFrame:
@@ -341,8 +351,8 @@ def shots_of(d: Data) -> pd.DataFrame:
     sh["live"] = sh.live.astype(float)
     sh["pos"] = [pos_of[(m, p)] for m, p in zip(sh.match_id, sh.player)]
     sh["Om"] = np.where(sh.pos == 1, sh.O1, 1 - sh.O1)
+    sh["p"] = live_chances(sh)
     lives = [json.loads(s) for s in sh.private_live_json]
-    sh["p"] = [lv[0] / n for lv, n in zip(lives, sh.private_orders)]
     sh["El"] = [sum(lv) / n for lv, n in zip(lives, sh.private_orders)]
     sh["pt"] = true_live_chances(d, sh)
     hj = [json.loads(h) for h in sh.health_json]
@@ -707,10 +717,8 @@ def use_corrections(d: Data) -> np.ndarray:
         (dec.item == "Beer").values,
         (dec.item == "Phone").values,
     )
+    dec["p"] = live_chances(dec)
     lives = [json.loads(s) for s in dec.private_live_json]
-    dec["p"] = [
-        lv[0] / n if lv and n else np.nan for lv, n in zip(lives, dec.private_orders)
-    ]
     dec["El"] = [
         sum(lv) / n if lv and n else np.nan for lv, n in zip(lives, dec.private_orders)
     ]
@@ -972,48 +980,44 @@ def report(t: Rated) -> str:
     )
 
 
-def write(path: Path, d: Data, c: np.ndarray) -> None:
+def write(path: Path, d: Data, c: np.ndarray, inputs: Mapping[str, str]) -> None:
+    """The luck database of these corrections, recording the `inputs` of the set `d` was read from."""
     luck = np.bincount(d.rounds.mi, c, len(d.matches))
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
-    out = sqlite3.connect(tmp)
-    out.execute(
-        "CREATE TABLE luck (match_id TEXT, player TEXT, correction REAL, PRIMARY KEY (match_id, player))"
-    )
-    out.executemany(
-        "INSERT INTO luck VALUES (?, ?, ?)",
-        [
-            row
-            for m, a, b, x in zip(
-                d.matches.match_id, d.matches.letter1, d.matches.letter2, luck
-            )
-            for row in ((m, a, float(x)), (m, b, -float(x)))
-        ],
-    )
-    out.commit()
-    out.close()
+    with closing(sqlite3.connect(tmp)) as out, out:
+        out.execute(
+            "CREATE TABLE luck (match_id TEXT, player TEXT, correction REAL, PRIMARY KEY (match_id, player))"
+        )
+        out.executemany(
+            "INSERT INTO luck VALUES (?, ?, ?)",
+            [
+                row
+                for m, a, b, x in zip(
+                    d.matches.match_id, d.matches.letter1, d.matches.letter2, luck
+                )
+                for row in ((m, a, float(x)), (m, b, -float(x)))
+            ],
+        )
+        database_set.write_provenance(out, inputs)
     tmp.replace(path)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--db", default=DB)
-    parser.add_argument("--knowledge", default=str(DERIVED / "knowledge.sqlite"))
-    parser.add_argument("--regret", default=str(PRODUCTION))
+    database_set.add_arguments(parser)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--doc", type=Path)
     args = parser.parse_args()
-    require_current(args.db)
-    run_of(Path(args.regret))
-    d = read(args.db, args.knowledge, args.regret)
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "knowledge", "regret"
+    ) as databases:
+        d = read(databases.db)
+        inputs = databases.inputs()
     c = corrections(d)
     if args.out:
-        write(args.out, d, c)
-    text = report(rated(d, c))
-    if args.doc:
-        splice_between_markers(args.doc, "luck", text)
-    else:
-        print(text)
+        write(args.out, d, c, inputs)
+    publish(report(rated(d, c)), args.doc, "luck")
 
 
 if __name__ == "__main__":

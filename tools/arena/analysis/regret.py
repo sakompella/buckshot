@@ -1,55 +1,29 @@
 #!/usr/bin/env python3
 """Mean and 90th-percentile regret per config, and where regret sits relative to the next reload.
 
-Reads the regret table (tools/arena/score_regret.py writes it) and the knowledge database (web/scripts/arena-knowledge.ts)
-read-only and prints markdown tables. With --doc FILE the tables replace the text between the tables markers of
+Reads the regret file (tools/arena/score_regret.py writes it) and the knowledge database (web/scripts/arena-knowledge.ts) of the
+analysis database set (database_set.py) and prints markdown tables. With --doc FILE the tables replace the text between the tables markers of
 that file. A config is a model with its effort. Regret is in percentage points of the deciding player's chance to win the
 round. Excluded matches (a DeepSeek seat), unfinished matches and forced or fallback moves are left out.
 
-    python3 tools/arena/analysis/regret.py [--regret PATH] [--knowledge PATH] [--doc FILE]
+    python3 tools/arena/analysis/regret.py [--analysis DIR] [--regret PATH] [--knowledge PATH] [--doc FILE]
 
 A regret file holds one run (evaluator, depth, budget, reload rule, samples); every analysis reads the run its --regret file holds,
-the production file (PRODUCTION) by default.
+the production file (database_set.PRODUCTION) by default.
 """
 
+import argparse
 import sqlite3
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 
+import database_set
 from boot import quantile
 from configs import config_effort, effort_rank
+from docs import publish
 from fmt import pct, table
-from load import connect
 from rules import POINT
-
-DERIVED = Path(__file__).resolve().parents[3] / "_work/arena/analysis/derived"
-
-# The production regret file: the one run the site, the export and the doc tables read.
-PRODUCTION = DERIVED / "regret-rust-bounded-v1-d7-b50m-sampled256.sqlite"
-
-
-@dataclass(frozen=True)
-class Run:
-    evaluator: str
-    max_depth: int
-    budget: int
-    reload: str
-    samples: int
-
-
-def run_of(path: Path) -> Run:
-    """The one run a regret file holds; a file with none or several stops the analysis, naming what it found."""
-    db = connect(str(path))
-    runs = db.execute(
-        "SELECT DISTINCT evaluator, max_depth, budget, reload, samples FROM regret"
-    ).fetchall()
-    db.close()
-    if len(runs) != 1:
-        raise SystemExit(
-            f"{path} must hold exactly one regret run (evaluator, max_depth, budget, reload, samples); it holds {runs}."
-        )
-    return Run(*runs[0])
 
 
 @dataclass(frozen=True)
@@ -89,21 +63,20 @@ def summarise(decisions: list[Decision]) -> Summary:
     )
 
 
-def load(regret_path: Path, knowledge_path: Path) -> Loaded:
-    """The scored agent decisions of finished matches in the file's one run, with the deciding player's config and the shells left in the gun."""
-    run_of(regret_path)
-    db = connect(str(regret_path), k=knowledge_path)
-    db.row_factory = sqlite3.Row
-    rows = db.execute(
+def load(db: sqlite3.Connection) -> Loaded:
+    """The scored agent decisions of finished matches in a set's regret run, with the deciding player's config and the shells left in the gun."""
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
         """SELECT p.model, p.effort, d.round + 1 AS round, d.remaining, d.shot IS NOT NULL AS shot, r.status, r.regret, r.exact, r.limited
-           FROM regret r
-           JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
-           JOIN k.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
-           JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player""",
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           JOIN knowledge.decisions d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player""",
     ).fetchall()
     unscored = db.execute(
-        """SELECT COUNT(*) FROM k.decisions d JOIN k.matches m ON m.match_id = d.match_id AND m.status = 'completed' AND m.disposition IS NULL
-           WHERE d.by_whom = 'agent' AND NOT EXISTS (SELECT 1 FROM regret r WHERE r.match_id = d.match_id AND r.ordinal = d.ordinal)""",
+        """SELECT COUNT(*) FROM knowledge.decisions d JOIN knowledge.matches m ON m.match_id = d.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           WHERE d.by_whom = 'agent' AND NOT EXISTS (SELECT 1 FROM regret.regret r WHERE r.match_id = d.match_id AND r.ordinal = d.ordinal)""",
     ).fetchone()[0]
     searched = [row for row in rows if row["status"] == "searched"]
     return Loaded(
@@ -198,11 +171,15 @@ def report(loaded: Loaded) -> str:
 
 
 def main() -> None:
-    import analysis_cli  # imported here: it reads its defaults from this module
-
-    analysis_cli.main(
-        __doc__, "tables", lambda args: report(load(args.regret, args.knowledge))
-    )
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--doc", type=Path)
+    args = parser.parse_args()
+    with database_set.open_set(
+        database_set.paths_from(args), "regret", "knowledge"
+    ) as databases:
+        text = report(load(databases.db))
+    publish(text, args.doc, "tables")
 
 
 if __name__ == "__main__":

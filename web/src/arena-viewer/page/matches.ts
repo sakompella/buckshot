@@ -1,7 +1,8 @@
 import { Option } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
-import { colorOf, fmtTime, fmtUsd, keyOf, labelOf, resultOf, sumOf, winnerOf } from "./data.ts";
+import { describeConfig, keyOf } from "../../arena/config-catalogue.ts";
+import { colorOf, fmtTime, fmtUsd, resultOf, sumOf, winnerOf } from "./data.ts";
 import type { MatchRow, SeatFull } from "./data.ts";
 import { memoLast } from "./derived.ts";
 import { Message } from "./model.ts";
@@ -69,7 +70,7 @@ const presetRows = (matches: ReadonlyArray<MatchRow>, ratings: ReadonlyMap<strin
     .map(({ match, note }) => ({ match, note }));
 };
 
-const haystack = (match: MatchRow) => [...match.seats.map((seat) => labelOf(keyOf(seat)).toLowerCase()), String(match.seed)];
+const haystack = (match: MatchRow) => [...match.seats.map((seat) => describeConfig(seat.model, seat.effort).label.toLowerCase()), String(match.seed)];
 
 export const rowsOf = memoLast((matches: ReadonlyArray<MatchRow>, ratings: ReadonlyMap<string, Rating>, query: string, maybePreset: Option.Option<MatchPreset>): ReadonlyArray<Listed> => {
   const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
@@ -90,7 +91,7 @@ const rowView = (h: H, { match, note }: Listed): Html =>
       h.td([h.Class("when")], [fmtTime(match.startedAt)]),
       h.td([h.DataAttribute("label", "seed")], [String(match.seed)]),
       ...[match.seats[0], match.seats[1]].map((seat) =>
-        seat === undefined ? h.td([h.Class("seat")], ["–"]) : h.td([h.Class("seat"), h.Style({ color: colorOf(seat.model) })], [`${seat.player} · ${labelOf(keyOf(seat))}`]),
+        seat === undefined ? h.td([h.Class("seat")], ["–"]) : h.td([h.Class("seat"), h.Style({ color: colorOf(seat.model) })], [`${seat.player} · ${describeConfig(seat.model, seat.effort).label}`]),
       ),
       h.td([h.Class("res"), h.Style({ color: match.status === "completed" ? colorOf(winnerOf(match)?.model ?? "") : "" })], [resultOf(match), ...(note === "" ? [] : [" ", h.span([h.Class("pm")], [note])])]),
       h.td([h.DataAttribute("label", "moves")], [String(sumOf(match.seats.map(({ moves }) => moves ?? 0)))]),

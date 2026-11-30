@@ -5,12 +5,20 @@ import unittest
 from pathlib import Path
 
 import regret
-from testdb import KNOWLEDGE, REGRET, database, insert
+from database_set import open_set
+from testdb import KNOWLEDGE, REGRET, insert, paths, written
 
 
-def databases(directory: Path, players, decisions, scores, matches=None):
+def databases(directory: Path, players, decisions, scores, matches=None) -> None:
     """Writes the two derived databases the summary reads, from their real DDL."""
-    knowledge = database(directory / "knowledge.sqlite", KNOWLEDGE)
+    with written(directory / "knowledge.sqlite", KNOWLEDGE) as knowledge:
+        write_knowledge(knowledge, players, decisions, matches)
+    with written(directory / "regret.sqlite", REGRET) as scored:
+        for row in scores:
+            insert(scored, "regret", **dict(zip(SCORE_COLUMNS, row)))
+
+
+def write_knowledge(knowledge, players, decisions, matches) -> None:
     for match_id, status, disposition in matches or [("m1", "completed", None)]:
         insert(
             knowledge,
@@ -40,12 +48,6 @@ def databases(directory: Path, players, decisions, scores, matches=None):
             remaining=remaining,
             round=round,
         )
-    knowledge.commit()
-    scored = database(directory / "regret.sqlite", REGRET)
-    for row in scores:
-        insert(scored, "regret", **dict(zip(SCORE_COLUMNS, row)))
-    scored.commit()
-    return directory / "regret.sqlite", directory / "knowledge.sqlite"
 
 
 SCORE_COLUMNS = (
@@ -92,7 +94,9 @@ def score(
 class Load(unittest.TestCase):
     def load(self, **kwargs):
         with tempfile.TemporaryDirectory() as directory:
-            return regret.load(*databases(Path(directory), **kwargs))
+            databases(Path(directory), **kwargs)
+            with open_set(paths(Path(directory)), "regret", "knowledge") as opened:
+                return regret.load(opened.db)
 
     def test_keeps_agent_decisions_of_completed_matches_with_their_config(self):
         loaded = self.load(
@@ -147,37 +151,6 @@ class Load(unittest.TestCase):
         )
         self.assertEqual([d.regret for d in loaded.decisions], [100])
         self.assertEqual((loaded.unsearched, loaded.unscored), (1, 1))
-
-
-class RunOf(unittest.TestCase):
-    def test_a_file_must_hold_exactly_one_run(self):
-        decisions = [("m1", 0, "A", "agent", None, 2, 1)]
-        with tempfile.TemporaryDirectory() as directory:
-            path, _ = databases(
-                Path(directory),
-                [("m1", "A", "opus", "high")],
-                decisions,
-                [score("m1", 0, 9, reload="sampled", samples=256)],
-            )
-            self.assertEqual(
-                regret.run_of(path), regret.Run("e", 6, 20000, "sampled", 256)
-            )
-        for second in (
-            score("m1", 0, 1),
-            score("m1", 0, 9, evaluator="new", reload="sampled", samples=256),
-        ):
-            with (
-                tempfile.TemporaryDirectory() as directory,
-                self.assertRaises(SystemExit),
-            ):
-                regret.load(
-                    *databases(
-                        Path(directory),
-                        [("m1", "A", "opus", "high")],
-                        decisions,
-                        [score("m1", 0, 9, reload="sampled", samples=256), second],
-                    )
-                )
 
 
 class Summary(unittest.TestCase):

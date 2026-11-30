@@ -1,15 +1,25 @@
-"""Tests for the findings numbers: python3 -m unittest discover -s tools/arena/analysis"""
-
 import json
 import tempfile
 import unittest
 from fractions import Fraction
 from itertools import combinations
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import selfshoot as ss
-from testdb import ANALYSIS, KNOWLEDGE, REGRET, database, events, insert, rounds
+from database_set import Paths, open_set
+from testdb import (
+    ANALYSIS,
+    KNOWLEDGE,
+    REGRET,
+    database,
+    events,
+    insert,
+    paths,
+    rounds,
+    written,
+)
 
 SEEDS = ss.Seeds(range(1, 31))
 
@@ -20,13 +30,15 @@ def shot(
     effort="high",
     odds=Fraction(1, 3),
     self_shot=True,
-    search_self=0.0,
+    search_self=ss.SearchVote.OPPONENT,
 ):
     return ss.Shot(seed, model, effort, odds, self_shot, search_self)
 
 
-def decision(seed=1, model="m", effort="high", position="p", lost=1.0, missed=False):
-    return ss.Decision(seed, model, effort, position, lost, missed)
+def decision(
+    seed=1, model="m", effort="high", position="p", lost_points=1.0, missed=False
+):
+    return ss.Decision(seed, model, effort, position, lost_points, missed)
 
 
 class Resampling(unittest.TestCase):
@@ -59,7 +71,7 @@ class Shots(unittest.TestCase):
     def test_the_search_prefers_the_higher_score_and_splits_a_tie(self):
         self.assertEqual(
             [ss.search_self(5, 3), ss.search_self(3, 5), ss.search_self(4, 4)],
-            [1.0, 0.0, 0.5],
+            [ss.SearchVote.SELF, ss.SearchVote.OPPONENT, ss.SearchVote.TIE],
         )
 
     def test_scores_are_read_for_self_and_the_one_opponent_whatever_the_items(self):
@@ -99,10 +111,10 @@ PANEL = [decision(1, "m", "low", "p", 3.0), decision(1, "m", "high", "p", 1.0)]
 class Rates(unittest.TestCase):
     def test_rates_and_gap_over_the_shots(self):
         shots = [
-            shot(self_shot=True, search_self=0.0),
-            shot(self_shot=True, search_self=0.5),
-            shot(self_shot=True, search_self=0.0),
-            shot(self_shot=False, search_self=1.0),
+            shot(self_shot=True, search_self=ss.SearchVote.OPPONENT),
+            shot(self_shot=True, search_self=ss.SearchVote.TIE),
+            shot(self_shot=True, search_self=ss.SearchVote.OPPONENT),
+            shot(self_shot=False, search_self=ss.SearchVote.SELF),
         ]
         r = ss.rates(shots, SEEDS)
         self.assertEqual(
@@ -126,9 +138,9 @@ class Rates(unittest.TestCase):
 
     def test_missed_items_are_their_share_of_all_points_lost(self):
         decisions = [
-            decision(lost=3.0, missed=True),
-            decision(lost=1.0),
-            decision(lost=4.0),
+            decision(lost_points=3.0, missed=True),
+            decision(lost_points=1.0),
+            decision(lost_points=4.0),
         ]
         h = ss.headline(decisions + PANEL, [shot()], SEEDS)
         self.assertEqual(h["missedItemLossShare"], 3 / 12)
@@ -173,7 +185,9 @@ class Curve(unittest.TestCase):
         )
 
     def test_a_row_has_a_rate_and_an_interval_for_models_and_for_the_search(self):
-        (row,) = ss.curve([shot(self_shot=True, search_self=0.0)], SEEDS)
+        (row,) = ss.curve(
+            [shot(self_shot=True, search_self=ss.SearchVote.OPPONENT)], SEEDS
+        )
         self.assertEqual(
             (row["modelRate"], row["modelLo"], row["modelHi"]), (1.0, 1.0, 1.0)
         )
@@ -186,9 +200,24 @@ class SonnetEffort(unittest.TestCase):
     def test_only_sonnet_shots_below_even_by_effort_in_ladder_order(self):
         sonnet = "claude-sonnet-5-5"
         shots = [
-            shot(model=sonnet, effort="max", self_shot=False, search_self=0.0),
-            shot(model=sonnet, effort="off", self_shot=True, search_self=0.0),
-            shot(model=sonnet, effort="off", self_shot=True, search_self=1.0),
+            shot(
+                model=sonnet,
+                effort="max",
+                self_shot=False,
+                search_self=ss.SearchVote.OPPONENT,
+            ),
+            shot(
+                model=sonnet,
+                effort="off",
+                self_shot=True,
+                search_self=ss.SearchVote.OPPONENT,
+            ),
+            shot(
+                model=sonnet,
+                effort="off",
+                self_shot=True,
+                search_self=ss.SearchVote.SELF,
+            ),
             shot(model=sonnet, effort="high", odds=Fraction(1, 2)),
             shot(model="gpt-6-astra", effort="low"),
         ]
@@ -310,15 +339,17 @@ class VarianceComponents(unittest.TestCase):
         c = ss.Components(config=1.0, seed=0.5, config_seed=0.3, residual=1.4)
         self.assertAlmostEqual(c.seeds_for(0.8), 4.0)
         self.assertAlmostEqual(c.seeds_for(0.9), 9.0)
-        reliability = 1 / (1 + (0.3 + 1.4 / ss.PER_SEED) / c.seeds_for(0.8))
+        reliability = 1 / (
+            1 + (0.3 + 1.4 / ss.SEAT_MATCHES_PER_SEED) / c.seeds_for(0.8)
+        )
         self.assertAlmostEqual(reliability, 0.8)
 
     def test_codes_number_the_distinct_values_in_order(self):
         self.assertEqual(ss.codes([("b", 1), ("a", 2), ("b", 1)]).tolist(), [1, 0, 1])
 
 
-def seat(config, seed, lost, rounds_won):
-    return ss.SeatMatch(seed, config, lost, rounds_won)
+def seat(config, seed, lost_points, rounds_won):
+    return ss.SeatMatch(seed, config, lost_points, rounds_won)
 
 
 class GStudy(unittest.TestCase):
@@ -343,16 +374,21 @@ class GStudy(unittest.TestCase):
     ):
         g = ss.g_study(self.seats())
         self.assertEqual((g["configs"], g["seeds"]), (6, 8))
-        for metric in ("rounds", "regret"):
-            self.assertAlmostEqual(sum(g[metric].values()), 1.0, delta=0.0005)
+        for shares in (g["rounds"], g["regret"]):
+            total = (
+                shares["config"]
+                + shares["seed"]
+                + shares["configSeed"]
+                + shares["residual"]
+            )
+            self.assertAlmostEqual(total, 1.0, delta=0.0005)
         self.assertLess(g["seedsG80"]["regret"], g["seedsG90"]["regret"])
         self.assertLess(g["seedsG80"]["regret"], g["seedsG80"]["rounds"])
         self.assertGreater(g["ratioAll"], 1.0)
         self.assertGreater(g["ratioTop14"], 0.0)
 
 
-def world(directory: str):
-    """Five configs playing each other on eight panel seeds; each seat has one clean shot below even, one opponent shot and one item move. Returns the three database paths."""
+def world(directory: str) -> Paths:
     configs = [
         ("claude-sonnet-5-5", "max"),
         ("claude-sonnet-5-5", "off"),
@@ -457,16 +493,31 @@ def world(directory: str):
     for db in (main, knowledge, out):
         db.commit()
         db.close()
-    return (
-        str(base / "buckshot.sqlite"),
-        base / "regret.sqlite",
-        base / "knowledge.sqlite",
-    )
+    return paths(base)
+
+
+def seat_matches(files: Paths) -> list[ss.SeatMatch]:
+    with open_set(files, "main", "regret", "knowledge") as opened:
+        return ss.seat_matches(opened.db)
+
+
+class Recorded(NamedTuple):
+    shot: str | None
+    scores: dict[str, int]
+    by_whom: str = "agent"
+    chamber: str | None = None
+    sawed: int = 0
+    jammed: bool = False
 
 
 class Load(unittest.TestCase):
-    def one_match(self, directory, *decisions, disposition=None, status="searched"):
-        """One match, seed 7, player A of sonnet at effort low deciding each of `decisions`: (by_whom, shot, chamber, sawed, jammed, scores)."""
+    def one_match(
+        self,
+        directory,
+        *decisions: Recorded,
+        disposition=None,
+        status="searched",
+    ):
         knowledge = database(Path(directory) / "knowledge.sqlite", KNOWLEDGE)
         out = database(Path(directory) / "regret.sqlite", REGRET)
         insert(
@@ -486,30 +537,28 @@ class Load(unittest.TestCase):
             model="claude-sonnet-5-5",
             effort="low",
         )
-        for ordinal, (by_whom, shot_kind, chamber, sawed, jammed, scores) in enumerate(
-            decisions
-        ):
-            tag = "Jammed" if jammed else "Unjammed"
+        for ordinal, recorded in enumerate(decisions):
+            tag = "Jammed" if recorded.jammed else "Unjammed"
             insert(
                 knowledge,
                 "decisions",
                 match_id="m",
                 ordinal=ordinal,
                 player="A",
-                by_whom=by_whom,
-                shot=shot_kind,
-                chamber=chamber,
-                sawed=sawed,
+                by_whom=recorded.by_whom,
+                shot=recorded.shot,
+                chamber=recorded.chamber,
+                sawed=recorded.sawed,
                 private_orders=3,
                 private_live_json="[1]",
                 health_json=json.dumps([{"_tag": "Unjammed"}, {"_tag": tag}]),
                 exact_key=f"k{ordinal}",
             )
-            best = max(scores.values())
+            best = max(recorded.scores.values())
             chosen = {
                 "self": "Shoot yourself",
                 "opponent": "Shoot Player B",
-            }.get(shot_kind, "Use beer")
+            }.get(recorded.shot, "Use beer")
             insert(
                 out,
                 "regret",
@@ -523,57 +572,64 @@ class Load(unittest.TestCase):
                 samples=0,
                 status=status,
                 values_json=json.dumps(
-                    [{"label": k, "score": v} for k, v in scores.items()]
+                    [{"label": k, "score": v} for k, v in recorded.scores.items()]
                 ),
                 best_score=best,
-                chosen_score=scores[chosen],
-                regret=best - scores[chosen],
+                chosen_score=recorded.scores[chosen],
+                regret=best - recorded.scores[chosen],
             )
         for db in (knowledge, out):
             db.commit()
             db.close()
-        return Path(directory) / "regret.sqlite", Path(directory) / "knowledge.sqlite"
 
-    def load(self, *decisions, **kwargs):
+    def load(self, *decisions: Recorded, **kwargs):
         with tempfile.TemporaryDirectory() as directory:
-            regret_path, knowledge_path = self.one_match(
-                directory, *decisions, **kwargs
-            )
-            return ss.load(regret_path, knowledge_path)
+            self.one_match(directory, *decisions, **kwargs)
+            with open_set(paths(Path(directory)), "regret", "knowledge") as opened:
+                return ss.load(opened.db)
 
     def test_a_clean_unknown_chamber_shot_is_read_with_its_odds_and_the_searchs_preference(
         self,
     ):
-        _, shots = self.load(("agent", "self", None, 0, False, SELF_LOW))
+        _, shots = self.load(Recorded("self", SELF_LOW))
         self.assertEqual(
             shots,
-            [ss.Shot(7, "claude-sonnet-5-5", "low", Fraction(1, 3), True, 0.0)],
+            [
+                ss.Shot(
+                    7,
+                    "claude-sonnet-5-5",
+                    "low",
+                    Fraction(1, 3),
+                    True,
+                    ss.SearchVote.OPPONENT,
+                )
+            ],
         )
 
     def test_a_tied_search_prefers_self_by_half(self):
         tied = {"Shoot yourself": 300_000, "Shoot Player B": 300_000}
-        _, (found,) = self.load(("agent", "opponent", None, 0, False, tied))
-        self.assertEqual((found.self_shot, found.search_self), (False, 0.5))
+        _, (found,) = self.load(Recorded("opponent", tied))
+        self.assertEqual(
+            (found.self_shot, found.search_self), (False, ss.SearchVote.TIE)
+        )
 
     def test_sawed_jammed_known_chamber_and_item_decisions_are_no_clean_shots(self):
         decisions, shots = self.load(
-            ("agent", "self", None, 1, False, SELF_LOW),
-            ("agent", "self", None, 0, True, SELF_LOW),
-            ("agent", "self", "Blank", 0, False, SELF_LOW),
-            ("agent", None, None, 0, False, {"Use beer": 1, **SELF_LOW}),
+            Recorded("self", SELF_LOW, sawed=1),
+            Recorded("self", SELF_LOW, jammed=True),
+            Recorded("self", SELF_LOW, chamber="Blank"),
+            Recorded(None, {"Use beer": 1, **SELF_LOW}),
         )
         self.assertEqual((len(decisions), shots), (4, []))
 
     def test_decisions_of_bots_unscored_rows_and_excluded_matches_are_left_out(self):
-        self.assertEqual(self.load(("bot", "self", None, 0, False, SELF_LOW))[0], [])
+        self.assertEqual(self.load(Recorded("self", SELF_LOW, by_whom="bot"))[0], [])
         self.assertEqual(
-            self.load(("agent", "self", None, 0, False, SELF_LOW), status="skipped"),
+            self.load(Recorded("self", SELF_LOW), status="skipped"),
             ([], []),
         )
         self.assertEqual(
-            self.load(
-                ("agent", "self", None, 0, False, SELF_LOW), disposition="excluded"
-            ),
+            self.load(Recorded("self", SELF_LOW), disposition="excluded"),
             ([], []),
         )
 
@@ -581,33 +637,19 @@ class Load(unittest.TestCase):
         self,
     ):
         decisions, _ = self.load(
-            (
-                "agent",
-                "self",
-                None,
-                0,
-                False,
-                {"Use beer": 900_000, **SELF_LOW},
-            ),
-            (
-                "agent",
-                "opponent",
-                None,
-                0,
-                False,
-                {"Use beer": 500_000, **SELF_LOW},
-            ),
-            ("agent", None, None, 0, False, {"Use beer": 100_000, **SELF_LOW}),
+            Recorded("self", {"Use beer": 900_000, **SELF_LOW}),
+            Recorded("opponent", {"Use beer": 500_000, **SELF_LOW}),
+            Recorded(None, {"Use beer": 100_000, **SELF_LOW}),
         )
         self.assertEqual(
-            [(d.missed_item, d.lost) for d in decisions],
+            [(d.missed_item, d.lost_points) for d in decisions],
             [(True, 70.0), (False, 0.0), (False, 40.0)],
         )
 
     def test_a_decision_is_in_points_with_its_seed_position_and_merged_effort(self):
-        (found,), _ = self.load(("agent", "self", None, 0, False, SELF_LOW))
+        (found,), _ = self.load(Recorded("self", SELF_LOW))
         self.assertEqual(
-            (found.seed, found.model, found.position, found.lost),
+            (found.seed, found.model, found.position, found.lost_points),
             (7, "claude-sonnet-5-5", "k0", 30.0),
         )
         self.assertEqual(found.effort, ss.config_effort("claude-sonnet-5-5", "low"))
@@ -616,8 +658,7 @@ class Load(unittest.TestCase):
 class Panel(unittest.TestCase):
     def test_seat_matches_carry_mean_points_and_the_share_of_rounds_won(self):
         with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            seats = ss.seat_matches(db, regret_path, knowledge_path)
+            seats = seat_matches(world(directory))
         self.assertEqual(len(seats), 8 * 10 * 2)
         self.assertEqual({s.seed for s in seats}, set(range(3000, 3008)))
         first = next(
@@ -630,20 +671,20 @@ class Panel(unittest.TestCase):
 
     def test_seeds_off_the_panel_are_left_out(self):
         with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            knowledge = database(Path(knowledge_path), "")
-            knowledge.execute("UPDATE matches SET seed = 5 WHERE seed = 3000")
-            knowledge.commit()
-            knowledge.close()
-            seats = ss.seat_matches(db, regret_path, knowledge_path)
+            files = world(directory)
+            with written(files.knowledge, "") as knowledge:
+                knowledge.execute("UPDATE matches SET seed = 5 WHERE seed = 3000")
+            seats = seat_matches(files)
         self.assertEqual(len(seats), 7 * 10 * 2)
 
 
 class Build(unittest.TestCase):
     def built(self):
-        with tempfile.TemporaryDirectory() as directory:
-            db, regret_path, knowledge_path = world(directory)
-            return ss.build(db, regret_path, knowledge_path)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            open_set(world(directory), "main", "regret", "knowledge") as opened,
+        ):
+            return ss.build(opened.db)
 
     def test_the_findings_have_the_page_schema(self):
         found = self.built()
@@ -653,20 +694,42 @@ class Build(unittest.TestCase):
         self.assertEqual(
             list(found["headline"]),
             [
-                "cleanShotsN", "modelRate", "searchRate", "gap", "gapLo", "gapHi",
-                "strongN", "strongModelRate", "strongSearchRate", "strongGap",
-                "strongGapLo", "strongGapHi", "missedItemLossShare",
-                "missedItemLossLo", "missedItemLossHi", "fixedPosEffortSlope",
-                "fixedPosEffortLo", "fixedPosEffortHi", "fixedPosEffortShareOfRaw",
+                "cleanShotsN",
+                "modelRate",
+                "searchRate",
+                "gap",
+                "gapLo",
+                "gapHi",
+                "strongN",
+                "strongModelRate",
+                "strongSearchRate",
+                "strongGap",
+                "strongGapLo",
+                "strongGapHi",
+                "missedItemLossShare",
+                "missedItemLossLo",
+                "missedItemLossHi",
+                "fixedPosEffortSlope",
+                "fixedPosEffortLo",
+                "fixedPosEffortHi",
+                "fixedPosEffortShareOfRaw",
             ],
-        )  # fmt: skip
+        )
         self.assertEqual(
             list(found["curve"][0]),
             [
-                "group", "pLive", "pLabel", "n", "modelRate", "modelLo", "modelHi",
-                "searchRate", "searchLo", "searchHi",
+                "group",
+                "pLive",
+                "pLabel",
+                "n",
+                "modelRate",
+                "modelLo",
+                "modelHi",
+                "searchRate",
+                "searchLo",
+                "searchHi",
             ],
-        )  # fmt: skip
+        )
         self.assertEqual(
             list(found["sonnetEffort"][0]),
             ["effort", "n", "modelRate", "searchRate", "gap", "gapLo", "gapHi"],
@@ -674,10 +737,16 @@ class Build(unittest.TestCase):
         self.assertEqual(
             list(found["gStudy"]),
             [
-                "configs", "seeds", "rounds", "regret", "seedsG80", "seedsG90",
-                "ratioAll", "ratioTop14",
+                "configs",
+                "seeds",
+                "rounds",
+                "regret",
+                "seedsG80",
+                "seedsG90",
+                "ratioAll",
+                "ratioTop14",
             ],
-        )  # fmt: skip
+        )
         self.assertEqual(
             list(found["gStudy"]["rounds"]),
             ["config", "seed", "configSeed", "residual"],

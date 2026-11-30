@@ -1,7 +1,3 @@
-/* The findings post: a plain white page in the manner of a short paper, with a dark theme. EB Garamond for prose and
-   headings, Cousine for chart labels, numbers, tables and controls. Every colour is a variable that holds a light and a
-   dark value, so the figures switch with the page. */
-
 @font-face { font-family: "EB Garamond"; font-weight: 400; font-display: swap; src: url("/fonts/ebg-400.woff") format("woff"); }
 @font-face { font-family: "EB Garamond"; font-weight: 400; font-style: italic; font-display: swap; src: url("/fonts/ebg-400i.woff") format("woff"); }
 @font-face { font-family: "EB Garamond"; font-weight: 500; font-display: swap; src: url("/fonts/ebg-500.woff") format("woff"); }
@@ -72,7 +68,6 @@ b, strong { font-weight: 600; }
 
 .theme[aria-pressed="true"] { background: var(--pill); color: var(--pill-ink); border-color: var(--pill); }
 
-/* Prose in a 720px column, figures and cards in a 1000px one. */
 .post { padding: 0 20px 24px; }
 
 .post > * { max-width: 720px; margin-left: auto; margin-right: auto; }
@@ -101,7 +96,6 @@ h2 { font-size: 1.85rem; font-weight: 600; line-height: 1.2; text-align: center;
 
 h3 { font-size: 1.05rem; font-weight: 600; margin: 0 0 4px; }
 
-/* The game card: three shells and the two answers. */
 .game {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
@@ -147,7 +141,6 @@ h3 { font-size: 1.05rem; font-weight: 600; margin: 0 0 4px; }
 
 .game-note { grid-column: 1 / -1; text-align: center; font: 12px var(--mono); color: var(--muted); }
 
-/* Figures. */
 figure { margin-top: 30px; margin-bottom: 30px; }
 
 figure svg { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -199,7 +192,6 @@ svg .mark { outline: none; cursor: default; }
 
 svg .mark:focus-visible .hit, svg .mark:hover .hit { fill: color-mix(in srgb, var(--ink) 6%, transparent); }
 
-/* Figure 1. */
 svg path.s-strong { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linejoin: round; }
 
 svg path.s-search { fill: none; stroke: var(--search); stroke-width: 2.25; stroke-dasharray: 7 5; }
@@ -228,7 +220,6 @@ svg .l-haiku { fill: var(--haiku); font-weight: 700; }
 
 svg .l-luna { fill: var(--luna); font-weight: 700; }
 
-/* Figures 2 and 3: one shade per model, from `--c`. */
 svg .ref { stroke: var(--axis); stroke-width: 1.25; stroke-dasharray: 5 4; }
 
 svg .ref.anchor { stroke: var(--search); stroke-width: 1.5; }
@@ -261,7 +252,6 @@ svg.focusing .mark:not(.lit) .pt { opacity: 0.3; }
 
 @media (max-width: 759px) { svg .pt-label { font-size: 11px; } }
 
-/* Figure 4. */
 svg .v-config { fill: var(--accent); }
 
 svg .v-seed { fill: var(--v-seed); }
@@ -278,7 +268,6 @@ svg .v-rest { fill: var(--muted); }
 
 svg .big-note { fill: var(--accent); font-weight: 700; font-size: 13px; }
 
-/* Cards: the notes under Figure 2 and how it is built. */
 .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 26px; }
 
 .card { padding: 16px 18px; border-radius: 8px; background: var(--band); }
@@ -303,7 +292,6 @@ svg .big-note { fill: var(--accent); font-weight: 700; font-size: 13px; }
 
 .limits li { margin-bottom: 0.35em; }
 
-/* Tables. */
 .tables { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start; margin-top: 22px; }
 
 .table-scroll { overflow-x: auto; }
@@ -338,7 +326,6 @@ details.full > summary:hover { border-color: var(--ink-2); }
 
 .site-foot { max-width: 1000px; margin: 64px auto 0; padding: 22px 20px 40px; border-top: 1px solid var(--rule); text-align: center; font: 12.5px var(--mono); color: var(--muted); }
 
-/* The tip tips.ts shows: beside the pointer, or docked at the bottom after a tap. */
 .tip {
   position: fixed;
   z-index: 10;

@@ -4,7 +4,7 @@
     python3 tools/arena/score_regret.py --db buckshot.sqlite --sampled-out derived/regret-rust-<hex>-sampled256.sqlite
 
 Every decision gets a sampled-reload row (--samples deals per leaf, 256) in --sampled-out: the production run, which the
-site, the export and the doc tables read (tools/arena/analysis/regret.py, PRODUCTION). --out, for research, gets a static-reload
+site, the export and the doc tables read (tools/arena/analysis/database_set.py, PRODUCTION). --out, for research, gets a static-reload
 row for every decision. Each file holds one run. Run it inside `nix develop` (bun, cargo and Bend on PATH, or $BUN and $CARGO). It takes the
 agent decisions of the replay-validated matches (or those --matches or --decisions name) that an output has no row for
 under the same evaluator, depth, budget, reload and samples, so a rerun continues and a wrap-up scores only the new
@@ -287,6 +287,7 @@ def open_out(path: Path, group: tuple) -> sqlite3.Connection:
         if run != group
     ]
     if others:
+        out.close()
         raise SystemExit(
             f"{path} holds the run {others}, not {group} (evaluator, max_depth, budget, reload, samples); a changed evaluator or setting needs a new file."
         )

@@ -22,9 +22,6 @@ exclude_globs = [
 
 # Equivalent mutants: no input can tell them apart from the original.
 exclude_re = [
-  # Without the trace feature, `!cfg!(feature = "trace")` picks the counted fast path; deleting the `!`
-  # runs Bend's walk instead, which returns the same value.
-  'delete ! in (occupied|slots_copies|pool|grab_act)$',
   # Each shell (batch id) sets a distinct bit, so or and xor agree.
   'replace \| with \^ in (Gun::of_load|Deck::filtered)',
   # The shifted list's low bit is zero, so or and xor agree.
@@ -41,8 +38,10 @@ exclude_re = [
   'replace == with != in put_shells',
   # find compares the whole key, so a constant hash only makes every lookup collide.
   'replace hash -> u64 with [01]',
-  # The overflow flag is set only by truncated notes, which cannot happen (see Notes::truncated).
-  'replace \|= with &= in Buffers::(settle|play)',
+  # The overflow flags are set only by truncated notes, which cannot happen (see Notes::truncated).
+  'replace \|= with &= in Stepper::answer',
+  'replace Stepper::overflowed -> bool with false',
+  'replace (Buffers::overflowed -> bool with false|\|\| with && in Buffers::overflowed)',
   # For my move a tie on the private value gives the same value: public is the best over all moves.
   'replace > with >= in decide',
   # j is never b: b is a move searched before j.
@@ -74,16 +73,16 @@ exclude_re = [
 
 # Equivalent field deletions. cargo-mutants 27.1 does not apply exclude_re (or
 # -E) to "delete field" mutants, so these still show as missed:
-# state_of overwrites these from the board after replaying the log.
-#   'delete field (round_index|round_health) from struct Records expression in world_event'
-#   'delete field shown from struct Records expression in world_event'
+# idle_state overwrites these from the board after replaying the log.
+#   'delete field (round_index|round_health) from struct World expression in world_event'
+#   'delete field shown from struct World expression in world_event'
 # The round's first Loaded sets load_index to 0 whatever it was (load_next(true, _)).
-#   'delete field load_index from struct Records expression in world_event'
+#   'delete field load_index from struct World expression in world_event'
 # It only decides who starts the next round, and a won round is a leaf.
-#   'delete field checking_first_death from struct Records expression in world_event'
+#   'delete field checking_first_death from struct World expression in world_event'
 # The log replays the same counters the board shows (a board and log of one game).
-#   'delete field (round_index|round_health|shown) from struct Records expression in state_of'
+#   'delete field (round_index|round_health|shown) from struct World expression in idle_state'
 # No logged event changes cash, so the view's cash is already there.
-#   'delete field cash from struct SeatRecord expression in state_of'
-# answer_into answers every draw, so the phone's no-answer arm never runs.
+#   'delete field cash from struct SeatRecord expression in idle_state'
+# Stepper::answer answers every draw, so the phone's no-answer arm never runs.
 #   'delete field weight from struct World expression in Buffers::settle'

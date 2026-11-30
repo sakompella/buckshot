@@ -8,8 +8,9 @@ from pathlib import Path
 
 import round_improvement as ri
 from certain_mistakes import CREATE_OPPORTUNITIES
+from database_set import open_set
 from rules import POINT
-from testdb import ANALYSIS, KNOWLEDGE, REGRET, database, events, insert, rounds
+from testdb import ANALYSIS, KNOWLEDGE, REGRET, events, insert, paths, rounds, written
 
 
 def seat(
@@ -144,94 +145,91 @@ class Load(unittest.TestCase):
     def test_reads_seats_rounds_and_self_shot_opportunities(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            db = database(root / "buckshot.sqlite", ANALYSIS)
-            for player, socket in (("A", 0), ("B", 1)):
-                insert(
-                    db,
-                    "match_seats",
-                    match_id="m1",
-                    position=socket + 1,
-                    player=player,
-                    socket=socket,
-                )
-            events(db, "m1", *rounds(0, 1, 0))
-            db.commit()
-            knowledge = database(root / "knowledge.sqlite", KNOWLEDGE)
-            insert(
-                knowledge,
-                "matches",
-                match_id="m1",
-                status="completed",
-                seed_block_id="block1",
-            )
-            for player, model, effort in (("A", "opus", "high"), ("B", "sol", "low")):
+            with written(root / "buckshot.sqlite", ANALYSIS) as db:
+                for player, socket in (("A", 0), ("B", 1)):
+                    insert(
+                        db,
+                        "match_seats",
+                        match_id="m1",
+                        position=socket + 1,
+                        player=player,
+                        socket=socket,
+                    )
+                events(db, "m1", *rounds(0, 1, 0))
+            with written(root / "knowledge.sqlite", KNOWLEDGE) as knowledge:
                 insert(
                     knowledge,
-                    "players",
+                    "matches",
                     match_id="m1",
-                    player=player,
-                    model=model,
-                    effort=effort,
+                    status="completed",
+                    seed_block_id="block1",
                 )
-            alive = (
-                '[{"_tag": "Unjammed", "health": 3}, {"_tag": "Unjammed", "health": 3}]'
-            )
-            for ordinal, player, round, shot, chamber in (
-                (0, "A", 0, "self", "Live"),
-                (1, "B", 1, None, None),
-            ):
+                for player, model, effort in (
+                    ("A", "opus", "high"),
+                    ("B", "sol", "low"),
+                ):
+                    insert(
+                        knowledge,
+                        "players",
+                        match_id="m1",
+                        player=player,
+                        model=model,
+                        effort=effort,
+                    )
+                alive = '[{"_tag": "Unjammed", "health": 3}, {"_tag": "Unjammed", "health": 3}]'
+                for ordinal, player, round, shot, chamber in (
+                    (0, "A", 0, "self", "Live"),
+                    (1, "B", 1, None, None),
+                ):
+                    insert(
+                        knowledge,
+                        "decisions",
+                        match_id="m1",
+                        ordinal=ordinal,
+                        player=player,
+                        by_whom="agent",
+                        round=round,
+                        remaining=3,
+                        shot=shot,
+                        chamber=chamber,
+                        source="public",
+                        health_json=alive,
+                        own_items_json="[]",
+                        opponent_items_json="[]",
+                        private_known="",
+                    )
+            with written(root / "regret.sqlite", REGRET) as regret:
+                for ordinal, value in ((0, 30_000), (1, 0)):
+                    insert(
+                        regret,
+                        "regret",
+                        match_id="m1",
+                        ordinal=ordinal,
+                        evaluator="e",
+                        max_depth=6,
+                        budget=20000,
+                        reload="static",
+                        samples=0,
+                        status="searched",
+                        regret=value,
+                    )
+            with written(
+                root / "certain-mistakes.sqlite", CREATE_OPPORTUNITIES
+            ) as mistakes:
                 insert(
-                    knowledge,
-                    "decisions",
+                    mistakes,
+                    "opportunities",
                     match_id="m1",
-                    ordinal=ordinal,
-                    player=player,
-                    by_whom="agent",
-                    round=round,
-                    remaining=3,
-                    shot=shot,
-                    chamber=chamber,
+                    ordinal=0,
+                    player="A",
+                    type="self_on_live",
+                    outcome="mistake",
                     source="public",
-                    health_json=alive,
-                    own_items_json="[]",
-                    opponent_items_json="[]",
-                    private_known="",
                 )
-            knowledge.commit()
-            regret = database(root / "regret.sqlite", REGRET)
-            for ordinal, value in ((0, 30_000), (1, 0)):
-                insert(
-                    regret,
-                    "regret",
-                    match_id="m1",
-                    ordinal=ordinal,
-                    evaluator="e",
-                    max_depth=6,
-                    budget=20000,
-                    reload="static",
-                    samples=0,
-                    status="searched",
-                    regret=value,
-                )
-            regret.commit()
-            mistakes = database(root / "mistakes.sqlite", CREATE_OPPORTUNITIES)
-            insert(
-                mistakes,
-                "opportunities",
-                match_id="m1",
-                ordinal=0,
-                player="A",
-                type="self_on_live",
-                outcome="mistake",
-                source="public",
-            )
-            mistakes.commit()
-            moves = ri.load_moves(
-                root / "regret.sqlite",
-                root / "knowledge.sqlite",
-                root / "mistakes.sqlite",
-                str(root / "buckshot.sqlite"),
-            )
+            with open_set(
+                paths(root), "main", "regret", "knowledge", "certain"
+            ) as opened:
+                moves = ri.load_moves(opened.db)
         first, second = sorted(moves, key=lambda m: m.round)
         self.assertEqual(
             (first.seat.model, first.seat.wins, first.seat.level, first.seat.block),

@@ -1,11 +1,12 @@
 import { Option } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeConfig, describeModel } from "../../arena/config-catalogue.ts";
 import { paretoFrontier } from "../../charts/frontier.ts";
 import { linScale, logScale } from "../../charts/scales.ts";
 import { cellPath, TAP_REACH, tapCells } from "../../charts/tap-cells.ts";
 import { anchorId, REFERENCE, REFERENCE_DASH, selectView, tipView, toggleView } from "./charts.ts";
-import { baseName, DEFAULT_EFFORT, effortLabel, fmtCount, fmtPct, fmtRating, fmtUsd, isClaude, isFixedPlayer, isProvisional, reasoningPerMove } from "./data.ts";
+import { DEFAULT_EFFORT, fmtCount, fmtPct, fmtRating, fmtUsd, isProvisional, reasoningPerMove } from "./data.ts";
 import { leader, measureText, placeLabels, uncrowded } from "./labels.ts";
 import { memoLast } from "./derived.ts";
 import type { ModelStats } from "./derived.ts";
@@ -126,7 +127,7 @@ const pointsOf = memoLast(
   (stats: ReadonlyArray<ModelStats>, ratings: ReadonlyMap<string, Rating>, ranks: ReadonlyMap<string, number>): Readonly<Record<ScatterAxis, ReadonlyArray<Point>>> => {
     const on = (axis: ScatterAxis): ReadonlyArray<Point> =>
       stats.flatMap((m) => {
-        if (isFixedPlayer(m.model)) { return []; }
+        if (describeModel(m.model).kind !== "model") { return []; }
 
         const rating = ratings.get(m.key)?.rating;
         const rank = ranks.get(m.key);
@@ -168,7 +169,7 @@ const domainOf = memoLast((every: ReadonlyArray<ModelStats>, ratings: ReadonlyMa
   const xOf = (axis: ScatterAxis) =>
     extent(
       rated.flatMap((m) => {
-        if (isFixedPlayer(m.model)) { return []; }
+        if (describeModel(m.model).kind !== "model") { return []; }
 
         const value = AXES[axis].valueOf(m);
 
@@ -238,8 +239,8 @@ const layoutOf = memoLast((points: ReadonlyArray<Point>, width: number, scatterA
   const effortFont = `400 ${type.eff}px ${MONO}`;
 
   const at = points.map((point) => {
-    const name = baseName(point.m.model);
-    const effort = effortLabel(point.m.model, point.m.effort).toUpperCase();
+    const name = describeModel(point.m.model).label;
+    const effort = describeConfig(point.m.model, point.m.effort).effortLabel.toUpperCase();
     const labelWidth = Math.max(measureText(name, nameFont), measureText(effort, effortFont) + effort.length * type.eff * 0.08);
 
     return { x: x.at(point.x), y: y.at(point.rating), w: labelWidth, h: type.name + type.eff + 3, name, effort };
@@ -353,7 +354,7 @@ export const scatterView = (
       ],
       [
         h.path([h.D(cellPath(cells[index] ?? [])), h.Fill("transparent")], []),
-        isClaude(point.m.model)
+        describeModel(point.m.model).isClaude
           ? h.circle([h.Cx(`${spot.x}`), h.Cy(`${spot.y}`), h.R(`${r}`), h.Fill(point.m.color), h.Stroke("#000")], [])
           : h.rect([h.X(`${spot.x - r}`), h.Y(`${spot.y - r}`), h.Width(`${2 * r}`), h.Height(`${2 * r}`), h.Rx("1.5"), h.Fill(point.m.color), h.Stroke("#000")], []),
       ],
@@ -381,7 +382,7 @@ export const scatterView = (
   const references = stats.flatMap((m) => {
     const rating = ratings.get(m.key)?.rating;
 
-    return isFixedPlayer(m.model) && rating !== undefined ? [{ m, rating }] : [];
+    return describeModel(m.model).kind !== "model" && rating !== undefined ? [{ m, rating }] : [];
   });
 
   const referenceYs = spreadLabels(references.map(({ rating }) => y.at(rating) - 5), height - B);

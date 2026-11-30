@@ -5,14 +5,13 @@
 use std::collections::BTreeMap;
 
 use arrayvec::ArrayVec;
-use buckshot_rules::{Config, Grabs, Item, Notes, Phase, Players, Request, Seat, Shell, State, World as Records, request, step_in_place};
+use buckshot_rules::{Config, Grabs, Item, Phase, Players, Seat, Shell, State, Stepper, World as Records};
 use hashbrown::HashMap;
 use rayon::ThreadPool;
 use rayon::iter::{IntoParallelIterator, ParallelExtend, ParallelIterator};
 use rustc_hash::FxBuildHasher;
 
 use crate::evaluation::state_value;
-use crate::machine::{round_won, token};
 use crate::num::Real;
 use crate::types::World;
 
@@ -120,10 +119,7 @@ fn put_phase(key: &mut DealKey, phase: Phase) {
 fn put_seats(key: &mut DealKey, players: &Players) {
     for (_, player) in players.entries() {
         key.extend([player.health, jam_code(player.jam)]);
-        for item in Item::ORDER {
-            let copies = player.slots.entries().filter(|(_, held)| *held == Some(item)).count();
-            key.push(crate::num::len_u32(copies));
-        }
+        key.extend(Item::ORDER.map(|item| player.slots.copies(item)));
     }
 }
 
@@ -169,23 +165,21 @@ const DEAL_FUEL: u32 = 64;
 
 /// `sample.deal`: word `n` of the deal's stream answers its n-th draw. The
 /// winner is the one the last answer's notes announce.
-fn sample_deal(config: &Config, start: &Start, seed: u32, notes: &mut Notes) -> Option<(State, Option<Seat>)> {
+fn sample_deal(config: &Config, start: &Start, seed: u32, stepper: &mut Stepper) -> Option<(State, Option<Seat>)> {
     let mut state = start.state;
     let mut won = start.won;
     let mut n = 0u32;
     for _ in 0..DEAL_FUEL {
-        let at = request(config, &state);
-        let Request::Draw { range, .. } = at else {
+        let Some((_, range)) = Stepper::draw(config, &state) else {
             break;
         };
         let count = range.extra.wrapping_add(2);
         let k = mix(seed ^ mix(n)).checked_rem(count).unwrap_or(0);
-        if let Some(answer) = token(&at, k) {
-            step_in_place(config, &mut state, answer, notes);
-            if notes.truncated() {
+        if stepper.answer(config, &mut state, k) {
+            if stepper.overflowed() {
                 return None;
             }
-            won = round_won(notes.as_slice());
+            won = stepper.won();
         }
         n = n.wrapping_add(1);
     }
@@ -208,13 +202,13 @@ struct Start {
 pub struct DealScratch {
     starts: BTreeMap<DealKey, Start>,
     values: Vec<Option<Real>>,
-    notes: Notes,
+    stepper: Stepper,
     means: HashMap<(State, Option<Seat>), Real, FxBuildHasher>,
 }
 
 /// One deal's static value, `None` if an answer's notes outgrew their buffer.
-fn deal(config: &Config, start: &Start, seed: u32, k: u32, me: Seat, notes: &mut Notes) -> Option<Real> {
-    let (state, won) = sample_deal(config, start, mix(seed ^ k), notes)?;
+fn deal(config: &Config, start: &Start, seed: u32, k: u32, me: Seat, stepper: &mut Stepper) -> Option<Real> {
+    let (state, won) = sample_deal(config, start, mix(seed ^ k), stepper)?;
     Some(deal_value(&state, won, me))
 }
 
@@ -237,7 +231,7 @@ pub fn sampled(
     let DealScratch {
         starts,
         values,
-        notes,
+        stepper,
         means,
     } = scratch;
     starts.clear();
@@ -280,10 +274,10 @@ pub fn sampled(
                     values.par_extend(
                         (0..count)
                             .into_par_iter()
-                            .map_init(Notes::default, |own, k| deal(config, start, seed, k, me, own)),
+                            .map_init(Stepper::default, |own, k| deal(config, start, seed, k, me, own)),
                     );
                 }),
-                None => values.extend((0..count).map(|k| deal(config, start, seed, k, me, notes))),
+                None => values.extend((0..count).map(|k| deal(config, start, seed, k, me, stepper))),
             }
             let total = values
                 .iter()

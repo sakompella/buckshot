@@ -1,9 +1,5 @@
 import "./styles.css";
 
-// The page's script. The theme button switches `data-theme` on <html> between light and dark, starting from a saved
-// choice or the system's. Each figure mark with `data-tip` shows its text on mouse hover, keyboard focus or a tap, a tap
-// docking it as a bottom sheet; Esc or a tap elsewhere hides it. A scatter mark also lights its model's line.
-
 const THEME_KEY = "theme";
 
 const themeButton = document.getElementById("theme");
@@ -24,16 +20,15 @@ themeButton?.addEventListener("click", () => {
   applyTheme(next);
 });
 
-/** The full table sits folded at the bottom; a link to it unfolds it. */
-const openTarget = (): void => {
+const openLinkedDetails = (): void => {
   const target = location.hash === "" ? null : document.getElementById(location.hash.slice(1));
 
   if (target instanceof HTMLDetailsElement) { target.open = true; }
 };
 
-window.addEventListener("hashchange", openTarget);
+window.addEventListener("hashchange", openLinkedDetails);
 
-openTarget();
+openLinkedDetails();
 
 const tip = document.body.appendChild(Object.assign(document.createElement("div"), { className: "tip", role: "tooltip", hidden: true }));
 

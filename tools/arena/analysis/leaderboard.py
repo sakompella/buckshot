@@ -6,26 +6,21 @@ match, so a config has the same rating in every table. Win share, pot share and 
 are in the matchups tables (matchups.py). Tournament 3 and tournament 4 have no table of their own: their matches are in the first one. With --doc FILE the
 scope line and the tables replace the text between the leaderboard markers of that file.
 
-    python3 tools/arena/analysis/leaderboard.py [--db PATH] [--luck PATH] [--doc FILE]
+The analysis database and the luck database come from the analysis database set (database_set.py).
+
+    python3 tools/arena/analysis/leaderboard.py [--analysis DIR] [--db PATH] [--luck PATH] [--doc FILE]
 """
 
 import argparse
+import sqlite3
 from pathlib import Path
 
 import bt
+import database_set
 from configs import config_label
-from docs import splice_between_markers
+from docs import publish
 from fmt import pct, signed, table
-from load import (
-    DB,
-    Game,
-    cohorts,
-    connect,
-    require_current,
-    round_winners,
-    scored_games,
-)
-from regret import DERIVED
+from load import Game, cohorts, round_winners, scored_games
 
 # Cohorts are named by the importer (web/src/analysis/import.ts); a "tournament N" cohort is titled as is.
 TITLES = {
@@ -42,12 +37,12 @@ def title_of(cohort: str) -> str:
     return cohort[0].upper() + cohort[1:]
 
 
-def luck_adjusted_elo(db, luck_path: Path) -> dict[str, float]:
+def luck_adjusted_elo(db: sqlite3.Connection) -> dict[str, float]:
     """The luck-adjusted Round Elo of every config: bt.round_elo over each match's rounds, the first config's round wins plus its luck correction."""
     luck = {
         (match, player): correction
-        for match, player, correction in connect(str(luck_path)).execute(
-            "SELECT match_id, player, correction FROM luck"
+        for match, player, correction in db.execute(
+            "SELECT match_id, player, correction FROM luck.luck"
         )
     }
     winners = round_winners(db)
@@ -115,18 +110,15 @@ def leaderboard(games: list[Game], elo: dict[str, float]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--db")
-    parser.add_argument("--luck", type=Path, default=DERIVED / "luck.sqlite")
-    parser.add_argument("--doc")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--doc", type=Path)
     args = parser.parse_args()
-    require_current(args.db or DB)
-    db = connect(args.db) if args.db else connect()
-    text = leaderboard(scored_games(db), luck_adjusted_elo(db, args.luck))
-    if args.doc:
-        splice_between_markers(Path(args.doc), "leaderboard", text)
-    else:
-        print(text)
+    with database_set.open_set(
+        database_set.paths_from(args), "main", "luck"
+    ) as databases:
+        text = leaderboard(scored_games(databases.db), luck_adjusted_elo(databases.db))
+    publish(text, args.doc, "leaderboard")
 
 
 if __name__ == "__main__":

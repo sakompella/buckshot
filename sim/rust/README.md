@@ -9,7 +9,12 @@ Production regret scoring runs the Rust search.
 
 - `rules/` (`buckshot-rules`): the simple machine from `sim/bend-mp/simple/`.
   The state is one `Copy` value; a step does not allocate. `seats-2-4` holds
-  every table and `seats-2` only the two-seat one.
+  every table and `seats-2` only the two-seat one. Its `view` module projects
+  what one seat sees (the board and its log) and what the player's belief reads
+  from them: the state behind an Idle board, the shell orders and the dealt loads.
+  Its `Observer` keeps that reading up to date answer by answer for every seat,
+  without allocating, and builds one seat's `View` (the RL environment in
+  `rl/` observes through it).
 - `search/` (`buckshot-search`): the player from `sim/bend-mp/player/`,
   as a library and the `buckshot-search` CLI. It has two evaluators:
   - `compat` (the `f32` build only) is Bend's search, bit for bit.
@@ -33,6 +38,8 @@ Production regret scoring runs the Rust search.
    order and default round, and Rust checks both.
 2. Branch traces (`cargo trace-test`). With the `trace` feature, Rust records
    each Bend branch it takes, and the replay compares that trace with Bend's.
+   It takes Bend's walk where the other builds take a fast path
+   (`rules/src/parity.rs`), and asserts that both give the same value.
    `rules/tests/trace-coverage.json` lists the branches that no tape reaches,
    each with a reason, and the list must equal what the replay finds.
 3. Branch map (`cargo branch-map check`). A Bend change makes `ids.rs` stale.

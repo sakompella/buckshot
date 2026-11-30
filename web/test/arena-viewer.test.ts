@@ -11,8 +11,8 @@ import { Option } from "effect";
 import { configSummaries, ODDS_BINS, oddsBinOf, selfShotTallies } from "../src/arena-viewer/aggregates.ts";
 import { chamberPatterns, openKnowledge, roundStory } from "../src/arena-viewer/analysis.ts";
 import type { Seat, SeatRegret } from "../src/arena-viewer/api.ts";
-import { isEngine as isArenaEngine } from "../src/arena/agent.ts";
-import { baseName, blockRate, groupBy, isEngine, isFixedPlayer, keyOf, labelOf, matchRows, quantile, regretStats, splitKey, withPotShares } from "../src/arena-viewer/page/data.ts";
+import { keyOf, splitKey } from "../src/arena/config-catalogue.ts";
+import { blockRate, groupBy, matchRows, quantile, regretStats, withPotShares } from "../src/arena-viewer/page/data.ts";
 import type { BlockTally, SeatFull } from "../src/arena-viewer/page/data.ts";
 import { mulberry32 } from "../src/arena/tournament-stats.ts";
 import { ANCHOR, bradleyTerry, matchWinVsAnchor, pooledRatings } from "../src/arena-viewer/page/ratings.ts";
@@ -503,21 +503,6 @@ test("ranks go to rated configs of 20 or more matches by rating, equal ratings b
   expect(inRankOrder(stats, ranks, ratings).map(({ model }) => model)).toEqual(["bravo", "charlie", "alpha", "echo", "foxtrot", "delta"]);
 });
 
-test("the page reads engine seats as the arena defines them", () => {
-  for (const seat of ["Engine/2/20000", "Engine/6/20000/sampled", "Engine/6/20000/static", "Engine/x/1", "claude-opus-5-5"]) { expect(isEngine(seat)).toBe(isArenaEngine(seat)); }
-
-  expect(baseName("Engine/6/20000/sampled")).toBe("Search engine, depth 6 (sampled reloads)");
-});
-
-test("the dealer AIs are fixed players like the engines, and no model is", () => {
-  for (const seat of ["Story", "DoN", "Engine/2/20000"]) { expect(isFixedPlayer(seat)).toBe(true); }
-
-  for (const seat of ["claude-opus-5-5", "toString", "story"]) { expect(isFixedPlayer(seat)).toBe(false); }
-
-  expect(baseName("DoN")).toBe("Double or Nothing dealer AI");
-  expect(baseName("toString")).toBe("toString");
-});
-
 test("the anchor is rated 0, and an even match against it is a coin flip", () => {
   const games = [{ a: ANCHOR, b: "x|medium", sa: 0.3 }, { a: "x|medium", b: "y|medium", sa: 0.6 }];
 
@@ -574,10 +559,6 @@ test("a match search needs each of its words in a seat's label or the seed, in a
   expect(found("sol low")).toEqual(["b", "c"]);
   expect(found("opus luna")).toEqual([]);
   expect(found("")).toEqual(["a", "b", "c"]);
-});
-
-test("off reads none, and Astra's off, low effort with the recall prompt, is starred", () => {
-  expect(["claude-opus-5-5|off", "gpt-6-astra|off", "gpt-6-astra|low"].map(labelOf)).toEqual(["Opus 5.5 none", "GPT-6 Astra none*", "GPT-6 Astra low"]);
 });
 
 test("the configs left off the odds chart are those of the kept seats with no line, named by model with their efforts", () => {

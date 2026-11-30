@@ -5,41 +5,41 @@ import unittest
 from pathlib import Path
 
 import by_round
+from database_set import open_set
 from regret import Decision
-from testdb import ANALYSIS, KNOWLEDGE, database, events, insert, rounds
+from testdb import ANALYSIS, KNOWLEDGE, events, insert, paths, rounds, written
 
 
 class LoadResults(unittest.TestCase):
     def test_pairs_each_round_winner_with_its_config(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = database(Path(directory) / "buckshot.sqlite", ANALYSIS)
-            for player, socket in (("A", 0), ("B", 1)):
-                insert(
-                    db,
-                    "match_seats",
-                    match_id="m1",
-                    position=socket + 1,
-                    player=player,
-                    socket=socket,
-                )
-            events(db, "m1", *rounds(0, 1, 0))
-            db.commit()
-            knowledge = database(Path(directory) / "knowledge.sqlite", KNOWLEDGE)
-            insert(knowledge, "matches", match_id="m1", status="completed")
-            for player, model, effort in (("A", "opus", "high"), ("B", "sol", "low")):
-                insert(
-                    knowledge,
-                    "players",
-                    match_id="m1",
-                    player=player,
-                    model=model,
-                    effort=effort,
-                )
-            knowledge.commit()
-            results = by_round.load_results(
-                str(Path(directory) / "buckshot.sqlite"),
-                Path(directory) / "knowledge.sqlite",
-            )
+            with written(Path(directory) / "buckshot.sqlite", ANALYSIS) as db:
+                for player, socket in (("A", 0), ("B", 1)):
+                    insert(
+                        db,
+                        "match_seats",
+                        match_id="m1",
+                        position=socket + 1,
+                        player=player,
+                        socket=socket,
+                    )
+                events(db, "m1", *rounds(0, 1, 0))
+            with written(Path(directory) / "knowledge.sqlite", KNOWLEDGE) as knowledge:
+                insert(knowledge, "matches", match_id="m1", status="completed")
+                for player, model, effort in (
+                    ("A", "opus", "high"),
+                    ("B", "sol", "low"),
+                ):
+                    insert(
+                        knowledge,
+                        "players",
+                        match_id="m1",
+                        player=player,
+                        model=model,
+                        effort=effort,
+                    )
+            with open_set(paths(Path(directory)), "main", "knowledge") as opened:
+                results = by_round.load_results(opened.db)
         self.assertEqual(
             sorted(results, key=lambda r: (r.round, r.model)),
             [

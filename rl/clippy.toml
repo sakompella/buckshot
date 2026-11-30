@@ -1,0 +1,1 @@
+doc-valid-idents = ["NumPy", "PyO3", "SplitMix64", "PufferLib", ".."]

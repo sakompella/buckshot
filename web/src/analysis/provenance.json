@@ -1,0 +1,7 @@
+{
+  "table": "CREATE TABLE provenance (input TEXT PRIMARY KEY, fingerprint TEXT NOT NULL) WITHOUT ROWID",
+  "fingerprints": {
+    "main": "SELECT json_array(id, status, disposition, validated_with) FROM matches ORDER BY id",
+    "regret": "SELECT json_array(match_id, ordinal, evaluator, max_depth, budget, reload, samples, status, regret, best_score, chosen_score) FROM regret ORDER BY match_id, ordinal, evaluator, max_depth, budget, reload, samples"
+  }
+}

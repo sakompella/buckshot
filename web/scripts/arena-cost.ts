@@ -4,9 +4,9 @@ import { parseArgs } from "node:util";
 
 import { Schema } from "effect";
 
+import { describeModel, effortName } from "../src/arena/config-catalogue.ts";
 import { DEFAULT_PRICES, loadPrices, totalsBy } from "../src/arena/cost.ts";
 import type { Total } from "../src/arena/cost.ts";
-import { effortName, modelName } from "../src/arena/model-names.ts";
 import { readCalls } from "../src/arena/runlog.ts";
 
 // Prices arena runs offline, from their calls.jsonl and a price table, so a new
@@ -14,7 +14,7 @@ import { readCalls } from "../src/arena/runlog.ts";
 // has manifest.json) or a directory of match directories, such as a tournament.
 // Bots and humans make no model calls, so they are listed at no cost, beside
 // the agents they played. Models print under their names (see
-// src/arena/model-names.ts); an entrant is a model with the effort each match's
+// src/arena/config-catalogue.ts); an entrant is a model with the effort each match's
 // manifest records for the agent, in brackets.
 // Usage: bun scripts/arena-cost.ts <dir>... [--prices src/arena/prices.json]
 
@@ -45,7 +45,7 @@ const effortOf = (dir: string, agent: string): string => {
   return effort === undefined || effort === null ? "unset" : effortName(effort);
 };
 
-const calls = dirs.flatMap((dir) => readCalls(dir).map((call) => ({ dir, call, entrant: `${modelName(call.model)} [${effortOf(dir, call.agent)}]` })));
+const calls = dirs.flatMap((dir) => readCalls(dir).map((call) => ({ dir, call, entrant: `${describeModel(call.model).label} [${effortOf(dir, call.agent)}]` })));
 
 /** The bots and humans in each match. */
 const others = dirs.flatMap((dir) => (manifests.get(dir)?.controllers ?? []).flatMap((controller, index) => (controller === "Agent" ? [] : [{ dir, controller, position: index + 1 }])));
@@ -79,4 +79,4 @@ show("Per match", withFree(dirs, totalsBy(prices, calls.map(({ dir, call }) => [
 
 show("Per entrant", withFree(others.map(({ controller }) => controller), totalsBy(prices, calls.map(({ call, entrant }) => [entrant, call]))));
 
-show("Per model", totalsBy(prices, calls.map(({ call }) => [`${modelName(call.model)} (${call.api}/${call.model})`, call])));
+show("Per model", totalsBy(prices, calls.map(({ call }) => [`${describeModel(call.model).label} (${call.api}/${call.model})`, call])));

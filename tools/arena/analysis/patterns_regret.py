@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Mean regret of the decisions each choice pattern matches, against the other decisions where the pattern could have applied.
 
-Reads the regret table (tools/arena/score_regret.py writes it) and the knowledge database (web/scripts/arena-knowledge.ts) read-only,
-joined on (match_id, ordinal), and prints one markdown table. With --doc FILE the table replaces the text between the
+Reads the regret file (tools/arena/score_regret.py writes it) and the knowledge database (web/scripts/arena-knowledge.ts) of the
+analysis database set (database_set.py), joined on (match_id, ordinal), and prints one markdown table. With --doc FILE the table replaces the text between the
 patterns markers of that file. Regret is in percentage points of the deciding player's chance to win the round. Excluded
 matches (a DeepSeek seat), unfinished matches and forced or fallback moves are left out.
 
-    python3 tools/arena/analysis/patterns_regret.py [--regret PATH] [--knowledge PATH] [--doc FILE]
+    python3 tools/arena/analysis/patterns_regret.py [--analysis DIR] [--regret PATH] [--knowledge PATH] [--doc FILE]
 """
 
+import argparse
 import json
 import sqlite3
 from collections import defaultdict
@@ -16,11 +17,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import analysis_cli
+import database_set
 from configs import config_effort
+from docs import publish
 from fmt import table
-from load import connect
-from regret import run_of
 from rules import POINT
 
 
@@ -170,17 +170,16 @@ class Row:
     others_mean_same_configs: float | None
 
 
-def load(regret_path: Path, knowledge_path: Path) -> list[Move]:
+def load(db: sqlite3.Connection) -> list[Move]:
     """The searched agent decisions of finished matches. Full health is the round's highest health seen in any decision of it, which equals the health every seat starts the round with. The health list starts with the deciding player."""
-    run_of(regret_path)
-    db = connect(str(regret_path), k=knowledge_path)
-    db.row_factory = sqlite3.Row
-    rows = db.execute(
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
         """WITH seen AS (
              SELECT match_id, ordinal, player, by_whom, round, remaining, chamber, source, private_live_min, private_live_max, sawed, shot, item, item_stolen,
                     legal_items_json, opponent_items_json, json_extract(health_json, '$[0].health') AS own_health, json_extract(health_json, '$[1].health') AS other_health,
                     LEAD(player) OVER later AS next_player, LEAD(shot) OVER later AS next_shot
-             FROM k.decisions WINDOW later AS (PARTITION BY match_id ORDER BY ordinal)
+             FROM knowledge.decisions WINDOW later AS (PARTITION BY match_id ORDER BY ordinal)
            ), healthy AS (
              SELECT *, MAX(MAX(COALESCE(own_health, 0), COALESCE(other_health, 0))) OVER (PARTITION BY match_id, round) AS round_best
              FROM seen
@@ -188,10 +187,10 @@ def load(regret_path: Path, knowledge_path: Path) -> list[Move]:
            SELECT p.model, p.effort, r.regret, d.remaining, d.chamber, d.source, d.private_live_min, d.private_live_max, d.sawed, d.shot, d.item, d.item_stolen,
                   d.legal_items_json, d.opponent_items_json, d.next_player, d.next_shot, d.player,
                   d.own_health = d.round_best AS full_health
-           FROM regret r
-           JOIN k.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           FROM regret.regret r
+           JOIN knowledge.matches m ON m.match_id = r.match_id AND m.status = 'completed' AND m.disposition IS NULL
            JOIN healthy d ON d.match_id = r.match_id AND d.ordinal = r.ordinal AND d.by_whom = 'agent'
-           JOIN k.players p ON p.match_id = d.match_id AND p.player = d.player
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player
            WHERE r.status = 'searched'""",
     ).fetchall()
     return [
@@ -270,9 +269,15 @@ def report(moves: list[Move]) -> str:
 
 
 def main() -> None:
-    analysis_cli.main(
-        __doc__, "regret", lambda args: report(load(args.regret, args.knowledge))
-    )
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--doc", type=Path)
+    args = parser.parse_args()
+    with database_set.open_set(
+        database_set.paths_from(args), "regret", "knowledge"
+    ) as databases:
+        text = report(load(databases.db))
+    publish(text, args.doc, "regret")
 
 
 if __name__ == "__main__":

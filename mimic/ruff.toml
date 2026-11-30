@@ -1,0 +1,4 @@
+extend = "../rl/ruff.toml"
+
+[lint.isort]
+known-first-party = ["buckshot_mimic", "buckshot_rl"]

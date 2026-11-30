@@ -1,4 +1,5 @@
-import { groupBy, isProvisional, keyOf, MIN_BLOCKS_FOR_INTERVAL, meanOf, quantile, roundResults, sumOf, unique } from "./data.ts";
+import { ANCHOR_ENGINE, keyOf } from "../../arena/config-catalogue.ts";
+import { groupBy, isProvisional, MIN_BLOCKS_FOR_INTERVAL, meanOf, quantile, roundResults, sumOf, unique } from "./data.ts";
 import type { SeatFull } from "./data.ts";
 import { BOOTSTRAP_DRAWS } from "../../arena/bootstrap.ts";
 import { mulberry32 } from "../../arena/tournament-stats.ts";
@@ -37,7 +38,7 @@ const numberGames = (games: ReadonlyArray<Game>): NumberedGames => {
 const ELO_PER_NAT = 400 / Math.LN10;
 
 /** The config rated 0: the depth-7 search engine, a fixed program (bt.ANCHOR in tools/arena/analysis). */
-export const ANCHOR = keyOf({ model: "Engine/7/2000000/sampled", effort: "" });
+export const ANCHOR = keyOf({ model: ANCHOR_ENGINE, effort: "" });
 
 /** The chance of winning a match against the anchor: the round win chance of the Elo gap, in two rounds of three. */
 export const matchWinVsAnchor = (rating: number): number => {

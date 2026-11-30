@@ -4,20 +4,32 @@ import { join } from "node:path";
 import type { Plugin } from "vite";
 
 import { decodeFindingsData } from "./data.ts";
-import { articleHtml } from "./page.ts";
-
-// The online site's one page. In `--mode online` the HTML Vite serves and builds as index.html is findings.html with
-// the article rendered in from summary.json and findings.json in `dataDir`, in place of the arena viewer's index.html,
-// so / is the post both under `cf dev` and in the build. A missing or undecodable data file fails the build.
-
-const SLOT = "<!-- findings:article -->";
+import { OG_HEIGHT, OG_WIDTH } from "./og.ts";
+import { articleHtml, pageMeta } from "./page.ts";
+import { esc } from "./svg.ts";
 
 const read = (dataDir: string, name: string): string => readFileSync(join(dataDir, `${name}.json`), "utf8");
+
+export const renderFindingsPage = (template: string, summaryJson: string, findingsJson: string): string => {
+  const data = decodeFindingsData(summaryJson, findingsJson);
+  const { description, ogDescription, ogImageAlt } = pageMeta(data);
+
+  const slots: ReadonlyArray<readonly [string, string]> = [
+    ["<!-- findings:article -->", articleHtml(data)],
+    ["{{findings:description}}", esc(description)],
+    ["{{findings:og-description}}", esc(ogDescription)],
+    ["{{findings:og-image-alt}}", esc(ogImageAlt)],
+    ["{{findings:og-image-width}}", String(OG_WIDTH)],
+    ["{{findings:og-image-height}}", String(OG_HEIGHT)],
+  ];
+
+  return slots.reduce((html, [slot, value]) => html.replace(slot, () => value), template);
+};
 
 export const findingsPage = (page: string, dataDir: string): Plugin => ({
   name: "findings-page",
   transformIndexHtml: {
     order: "pre",
-    handler: () => readFileSync(page, "utf8").replace(SLOT, articleHtml(decodeFindingsData(read(dataDir, "summary"), read(dataDir, "findings")))),
+    handler: () => renderFindingsPage(readFileSync(page, "utf8"), read(dataDir, "summary"), read(dataDir, "findings")),
   },
 });

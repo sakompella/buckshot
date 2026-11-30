@@ -1,10 +1,11 @@
 import { Option } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeModel, splitKey } from "../../arena/config-catalogue.ts";
 import { anchorId, termsView, tipView } from "./charts.ts";
 import { HEADER_TITLES, MOVES_NOTE } from "./leaderboard.ts";
 import type { Pair } from "../aggregates.ts";
-import { baseName, baseOrder, fmtCount, fmtPct, fmtRating, fmtUsd, isClaude, shortName, splitKey, unique } from "./data.ts";
+import { baseOrder, fmtCount, fmtPct, fmtRating, fmtUsd, unique } from "./data.ts";
 import { memoLast } from "./derived.ts";
 import type { Derived } from "./derived.ts";
 import { Message } from "./model.ts";
@@ -58,11 +59,11 @@ const versus = memoLast((pairs: ReadonlyArray<Pair>): ReadonlyMap<string, Readon
 
   const add = (key: string, opponent: string, wins: number, scored: number) => {
     const row = out.get(key) ?? new Map<string, [number, number]>();
-    const counts = row.get(baseName(splitKey(opponent)[0])) ?? [0, 0];
+    const counts = row.get(describeModel(splitKey(opponent)[0]).label) ?? [0, 0];
 
     counts[0] += wins;
     counts[1] += scored;
-    row.set(baseName(splitKey(opponent)[0]), counts);
+    row.set(describeModel(splitKey(opponent)[0]).label, counts);
     out.set(key, row);
   };
 
@@ -79,7 +80,11 @@ const versus = memoLast((pairs: ReadonlyArray<Pair>): ReadonlyMap<string, Readon
 const opponentColumns = memoLast((pairs: ReadonlyArray<Pair>): ReadonlyArray<HeatCol> =>
   unique(pairs.flatMap(({ first, second }) => [splitKey(first)[0], splitKey(second)[0]]))
     .toSorted((left, right) => baseOrder(left) - baseOrder(right))
-    .map((model) => ({ id: baseName(model), label: shortName(model), title: baseName(model) })),
+    .map((model) => {
+      const { label, compactLabel } = describeModel(model);
+
+      return { id: label, label: compactLabel, title: label };
+    }),
 );
 
 const cellAt = (derived: Derived, row: HeatRow, col: string): HeatCell | null => {
@@ -160,7 +165,7 @@ const heatmapView = (h: H, derived: Derived, heat: Model["heat"]): Html => {
                     row.key,
                     [],
                     [
-                      h.td([h.Class("left")], [h.span([h.Class(`dot ${isClaude(row.model) ? "a" : "o"}`), h.Style({ background: row.color })], []), h.span([h.Style({ color: row.color })], [row.label])]),
+                      h.td([h.Class("left")], [h.span([h.Class(`dot ${describeModel(row.model).isClaude ? "a" : "o"}`), h.Style({ background: row.color })], []), h.span([h.Style({ color: row.color })], [row.label])]),
                       ...columns.map((col) => {
                         const cell = cellOfRow(row, col.id);
 

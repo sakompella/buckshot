@@ -13,12 +13,11 @@
 //! branch being searched, the branches, the moves of every open decision and
 //! their scores. A subtree reads its part by [`Span`], so no node allocates.
 
-use buckshot_rules::{Config, GameEvent, Label, Load, Move, Note, Notes, Request, Seat, Secret, Shell, draw_request, request, step_into};
+use buckshot_rules::{Config, GameEvent, Label, Load, Move, Note, Request, Seat, Secret, Shell, Stepper, request};
 use rayon::ThreadPool;
 
 use crate::deal::{DealScratch, Sums, sampled};
 use crate::evaluation::{known, sum};
-use crate::machine::{answer_into, answer_reusing, round_won};
 #[cfg(feature = "f32")]
 use crate::memo::Entry;
 use crate::memo::{Kind, Stored, Tally, hash};
@@ -120,83 +119,84 @@ struct Group {
     mass: Real,
 }
 
-/// The buffers one move's play writes: the notes of the answer and of a
-/// phone draw after it, and what every out observed.
+/// The buffers one move's play writes: the steppers of the answer and of a
+/// phone draw after it, with their notes, and what every out observed.
 #[derive(Debug, Default)]
 struct Buffers {
-    notes: Notes,
-    later: Notes,
+    answer: Stepper,
+    phone: Stepper,
     seen: Vec<Seen>,
+    /// A sampled reload's notes outgrew their buffer.
     overflow: bool,
 }
 
-impl Buffers {
-    /// An out with what the move's notes and the phone's draw's notes showed.
-    fn out(&mut self, me: Seat, world: World) -> Out {
-        let parts = [self.notes.as_slice(), self.later.as_slice()];
-        let public = pushed(&mut self.seen, |into| {
-            for part in parts {
-                seen(part, me, false, into);
-            }
-        });
-        let private = pushed(&mut self.seen, |into| {
-            for part in parts {
-                seen(part, me, true, into);
-            }
-        });
-        Out {
-            world,
-            public,
-            private,
-            group: NO_GROUP,
+/// An out with what the move's notes and the phone draw's notes showed.
+fn out(observed: &mut Vec<Seen>, me: Seat, world: World, parts: [&[Note]; 2]) -> Out {
+    let public = pushed(observed, |into| {
+        for part in parts {
+            seen(part, me, false, into);
         }
+    });
+    let private = pushed(observed, |into| {
+        for part in parts {
+            seen(part, me, true, into);
+        }
+    });
+    Out {
+        world,
+        public,
+        private,
+        group: NO_GROUP,
     }
+}
 
+impl Buffers {
     /// `settle`: a move ends at a choice, a draw or the end of the round;
-    /// only the phone's draw is expanded. [`Buffers::notes`] hold the move's
-    /// notes, none if no move was played.
+    /// only the phone's draw is expanded. The answer stepper's notes are the
+    /// move's, none if no move was played.
     fn settle(&mut self, config: &Config, me: Seat, world: World, outs: &mut Vec<Out>) {
-        if let Some((Label::PhoneIndex, range)) = draw_request(config, &world.state) {
+        if let Some((Label::PhoneIndex, range)) = Stepper::draw(config, &world.state) {
             let count = range.extra.wrapping_add(2);
             let weight = world.weight.div(Real::from_u32(count));
             for k in (0..count).rev() {
-                let out = if let Some(state) = answer_into(config, &world.state, k, &mut self.later) {
-                    self.overflow |= self.later.truncated();
-                    let won = round_won(self.later.as_slice());
-                    self.out(me, World { state, weight, won })
+                let mut state = world.state;
+                let after = if self.phone.answer(config, &mut state, k) {
+                    World {
+                        state,
+                        weight,
+                        won: self.phone.won(),
+                    }
                 } else {
-                    self.later.clear();
-                    self.out(me, World { weight, ..world })
+                    World { weight, ..world }
                 };
-                outs.push(out);
+                outs.push(out(&mut self.seen, me, after, [self.answer.notes(), self.phone.notes()]));
             }
         } else {
-            self.later.clear();
-            let out = self.out(me, world);
-            outs.push(out);
+            outs.push(out(&mut self.seen, me, world, [self.answer.notes(), &[]]));
         }
     }
 
     /// `play`: every world after move `index`.
     fn play(&mut self, config: &Config, me: Seat, worlds: &[World], index: u32, outs: &mut Vec<Out>) {
         outs.clear();
-        let mut menu = None;
         for world in worlds {
-            let answer = answer_reusing(config, &world.state, index, &mut menu);
-            if let Some(state) = answer.map(|answer| step_into(config, world.state, answer, &mut self.notes)) {
-                self.overflow |= self.notes.truncated();
-                let won = round_won(self.notes.as_slice());
-                let after = World {
+            let mut state = world.state;
+            let after = if self.answer.answer(config, &mut state, index) {
+                World {
                     state,
                     weight: world.weight,
-                    won,
-                };
-                self.settle(config, me, after, outs);
+                    won: self.answer.won(),
+                }
             } else {
-                self.notes.clear();
-                self.settle(config, me, *world, outs);
-            }
+                *world
+            };
+            self.settle(config, me, after, outs);
         }
+    }
+
+    /// Whether some answer's notes outgrew their buffer.
+    const fn overflowed(&self) -> bool {
+        self.overflow || self.answer.overflowed() || self.phone.overflowed()
     }
 }
 
@@ -275,7 +275,7 @@ struct Scored {
 }
 
 /// The node budget ran out (or an answer's notes outgrew their buffer, which
-/// [`Buffers::overflow`] records).
+/// [`Buffers::overflowed`] records).
 #[derive(Clone, Copy, Debug)]
 struct Spent;
 
@@ -821,7 +821,7 @@ pub(crate) fn run(
         Mode::Compat => search.root(limits.depth, public, private, choices),
         Mode::Bounded { chosen, .. } => search.bounded_root(limits.depth, (public, private), choices, chosen),
     };
-    if search.scratch.buffers.overflow {
+    if search.scratch.buffers.overflowed() {
         return Err(Refusal::NotesOverflow { nodes: search.tally.nodes });
     }
     analysis

@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 import net_points as np_
-from testdb import ANALYSIS, KNOWLEDGE, REGRET, database, events, insert, rounds
+from database_set import open_set
+from testdb import ANALYSIS, KNOWLEDGE, REGRET, events, insert, paths, rounds, written
 
 
 def seat(
@@ -56,78 +57,72 @@ class Matchups(unittest.TestCase):
 class Load(unittest.TestCase):
     def build(self, directory: str, searched: dict[int, int]):
         """One match, A (opus) at position 1 and B (sol) at 2; A wins rounds 1 and 3. `searched` maps an ordinal to its regret; A decides 0 and 1, B decides 2."""
-        analysis = database(Path(directory) / "buckshot.sqlite", ANALYSIS)
-        for player, socket in (("A", 0), ("B", 1)):
-            insert(
-                analysis,
-                "match_seats",
-                match_id="m1",
-                position=socket + 1,
-                player=player,
-                socket=socket,
-            )
-        events(analysis, "m1", *rounds(0, 1, 0))
-        analysis.commit()
-        knowledge = database(Path(directory) / "knowledge.sqlite", KNOWLEDGE)
-        insert(
-            knowledge,
-            "matches",
-            match_id="m1",
-            name="name1",
-            status="completed",
-            seed_block_id="block1",
-        )
-        for player, position, model in (("A", 1, "opus"), ("B", 2, "sol")):
+        with written(Path(directory) / "buckshot.sqlite", ANALYSIS) as analysis:
+            for player, socket in (("A", 0), ("B", 1)):
+                insert(
+                    analysis,
+                    "match_seats",
+                    match_id="m1",
+                    position=socket + 1,
+                    player=player,
+                    socket=socket,
+                )
+            events(analysis, "m1", *rounds(0, 1, 0))
+        with written(Path(directory) / "knowledge.sqlite", KNOWLEDGE) as knowledge:
             insert(
                 knowledge,
-                "players",
+                "matches",
                 match_id="m1",
-                player=player,
-                position=position,
-                model=model,
-                effort="high",
+                name="name1",
+                status="completed",
+                seed_block_id="block1",
             )
-        for ordinal, player in ((0, "A"), (1, "A"), (2, "B")):
-            insert(
-                knowledge,
-                "decisions",
-                match_id="m1",
-                ordinal=ordinal,
-                player=player,
-                by_whom="agent",
-                remaining=3,
-                shot="opponent",
-                legal_json='["Shoot yourself", "Shoot Player B"]',
-            )
-        knowledge.commit()
-        out = database(Path(directory) / "regret.sqlite", REGRET)
-        owners = {0: "A", 1: "A", 2: "B"}
-        for ordinal, regret in searched.items():
-            insert(
-                out,
-                "regret",
-                match_id="m1",
-                ordinal=ordinal,
-                player=owners[ordinal],
-                evaluator="e",
-                max_depth=6,
-                budget=20000,
-                reload="static",
-                samples=0,
-                status="searched",
-                regret=regret,
-            )
-        out.commit()
+            for player, position, model in (("A", 1, "opus"), ("B", 2, "sol")):
+                insert(
+                    knowledge,
+                    "players",
+                    match_id="m1",
+                    player=player,
+                    position=position,
+                    model=model,
+                    effort="high",
+                )
+            for ordinal, player in ((0, "A"), (1, "A"), (2, "B")):
+                insert(
+                    knowledge,
+                    "decisions",
+                    match_id="m1",
+                    ordinal=ordinal,
+                    player=player,
+                    by_whom="agent",
+                    remaining=3,
+                    shot="opponent",
+                    legal_json='["Shoot yourself", "Shoot Player B"]',
+                )
+        with written(Path(directory) / "regret.sqlite", REGRET) as out:
+            owners = {0: "A", 1: "A", 2: "B"}
+            for ordinal, regret in searched.items():
+                insert(
+                    out,
+                    "regret",
+                    match_id="m1",
+                    ordinal=ordinal,
+                    player=owners[ordinal],
+                    evaluator="e",
+                    max_depth=6,
+                    budget=20000,
+                    reload="static",
+                    samples=0,
+                    status="searched",
+                    regret=regret,
+                )
         return Path(directory)
 
     def load(self, searched: dict[int, int]) -> np_.Loaded:
         with tempfile.TemporaryDirectory() as directory:
             root = self.build(directory, searched)
-            return np_.load(
-                str(root / "buckshot.sqlite"),
-                root / "regret.sqlite",
-                root / "knowledge.sqlite",
-            )
+            with open_set(paths(root), "main", "regret", "knowledge") as opened:
+                return np_.load(opened.db)
 
     def test_sums_each_seats_regret_in_rounds_and_keeps_its_largest_with_the_rounds_it_won(
         self,

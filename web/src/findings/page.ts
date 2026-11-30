@@ -1,4 +1,5 @@
-import { configsOf, familiesOf, isTopTier, shadeCss } from "./configs.ts";
+import { ANCHOR_ENGINE_DEPTH } from "../arena/config-catalogue.ts";
+import { configsOf, isTopTier, shadeCss } from "./configs.ts";
 import type { Config } from "./configs.ts";
 import type { FindingsData } from "./data.ts";
 import { costFigure, priceRatio, thinkingFigure, topTierRange } from "./scatter.ts";
@@ -7,8 +8,11 @@ import { count, esc, pct, tokens, usd } from "./svg.ts";
 import { fullTable, headToHeadTable, topGroupTable } from "./tables.ts";
 import { varianceFigure } from "./variance.ts";
 
-// The findings post as one HTML string, filled into findings.html at build time. Every number the data files hold
-// comes from them; the rest (reasoning summaries, token ratios on close calls) is quoted from the analyses.
+const CLOSE_CALL_THINKING_RATIO = { low: 9, high: 15 } as const;
+
+const MODEL_MATCHES_FLOOR = 5000;
+
+const REASONING_SUMMARIES_READ = 41;
 
 const REPO = "https://github.com/sakompella/buckshot";
 
@@ -17,13 +21,31 @@ const tree = (path: string): string => `${REPO}/tree/main/${path}`;
 const figure = (id: string, number: number, body: string, caption: string): string =>
   `<figure class="wide" id="${id}">${body}<figcaption><b>Figure ${number}.</b> ${caption}</figcaption></figure>`;
 
-const find = (configs: ReadonlyArray<Config>, model: string, effort: string): Config | undefined => configs.find((each) => each.model.startsWith(model) && each.effort === effort);
+const find = (configs: ReadonlyArray<Config>, model: string, effort: string): Config | undefined => configs.find((each) => each.model === model && each.effort === effort);
 
-/** One shell at `x`: dark blue for a blank, red with a pale stripe for a live one, on a brass base. */
+const modelCount = (models: ReadonlyArray<Config>): number => new Set(models.map(({ model }) => model)).size;
+
+export interface PageMeta {
+  readonly description: string;
+  readonly ogDescription: string;
+  readonly ogImageAlt: string;
+}
+
+export const pageMeta = ({ findings, summary }: FindingsData): PageMeta => {
+  const models = configsOf(summary).filter(({ isFixed }) => !isFixed);
+  const { strongModelRate, strongSearchRate } = findings.headline;
+  const search = `depth-${ANCHOR_ENGINE_DEPTH} search`;
+
+  return {
+    description: `${models.length} settings of ${modelCount(models)} AI models played Buckshot Roulette against each other and a ${search}. Below 50% live, the strongest models shoot themselves; the search mostly does not.`,
+    ogDescription: `Below 50% live, the strongest AI models shoot themselves on ${pct(strongModelRate, 0)} of plain shots. A ${search} does so on ${pct(strongSearchRate, 0)}.`,
+    ogImageAlt: `Below 50% live, strong models shoot themselves about ${pct(strongModelRate, 0)} of the time; a ${search} about ${pct(strongSearchRate, 0)}.`,
+  };
+};
+
 const shell = (x: number, live: boolean): string =>
   `<rect class="${live ? "live" : "blank"}" x="${x}" y="2" width="34" height="62" rx="5"/>${live ? `<rect class="stripe" x="${x}" y="24" width="34" height="7"/>` : ""}<rect class="brass" x="${x}" y="64" width="34" height="14" rx="2"/>`;
 
-/** The three shells and the two answers to them: what the strong models and the depth-7 search each do. */
 const shellCard = (data: FindingsData): string => {
   const { headline } = data.findings;
 
@@ -35,9 +57,8 @@ const shellCard = (data: FindingsData): string => {
 </div>`;
 };
 
-/** Two short notes from the reasoning, under Figure 2. */
 const reasoningNotes = `<div class="notes wide">
-<div class="card"><h3>Close calls get more thinking</h3><p>Claude 5.5 at max spends 9 to 15 times as many thinking tokens on close calls as on clear ones.</p></div>
+<div class="card"><h3>Close calls get more thinking</h3><p>Claude 5.5 at max spends ${CLOSE_CALL_THINKING_RATIO.low} to ${CLOSE_CALL_THINKING_RATIO.high} times as many thinking tokens on close calls as on clear ones.</p></div>
 <div class="card"><h3>Weak models lose count</h3><p>Haiku 4.5, Haiku 5.5 and Luna 6 make most of the simple counting errors, such as firing a shell they could have counted as live.</p></div>
 <p class="notes-foot">Thinking tokens are as each company reports them. Both return summaries of the reasoning, not the reasoning itself.</p>
 </div>`;
@@ -49,7 +70,6 @@ const STAGES: ReadonlyArray<readonly [string, string, string, string]> = [
   ["tools/arena/analysis", "Scoring", "Takes the luck of the deal out, then fits skill scores.", "seed bootstrap, independent recount"],
 ];
 
-/** The article body: masthead, the game, four figures, how it is built, limits and the full table. */
 export const articleHtml = (data: FindingsData): string => {
   const { findings, summary } = data;
   const { headline, sonnetEffort, gStudy } = findings;
@@ -62,7 +82,7 @@ export const articleHtml = (data: FindingsData): string => {
   const sonnetOff = sonnetEffort.find(({ effort }) => effort === "off");
   const sonnetMaxShots = sonnetEffort.find(({ effort }) => effort === "max");
   const matches = count(summary.configs.reduce((total, { scored }) => total + scored, 0) / 2);
-  const families = familiesOf(configs).length;
+  const families = modelCount(models);
   const headToHead = models.filter(({ vsEngine }) => vsEngine !== null);
   const astraZero = astraHigh?.reasonedShare === null || astraHigh?.reasonedShare === undefined ? "" : pct(1 - astraHigh.reasonedShare, 0);
 
@@ -76,7 +96,7 @@ export const articleHtml = (data: FindingsData): string => {
 
 <h2 id="game">The game in a minute</h2>
 <p>Two players share a shotgun loaded with live and blank shells. Both know how many of each went in, but not the order. On your turn you shoot the opponent or yourself, and a blank fired at yourself keeps your turn.</p>
-<p>${models.length} settings of ${families} AI models played more than 5,000 matches (${matches} including baseline games) against each other and against a search that looks 7 moves ahead. That depth-7 search also scored every move.</p>
+<p>${models.length} settings of ${families} AI models played more than ${count(MODEL_MATCHES_FLOOR)} matches (${matches} including baseline games) against each other and against a search that looks 7 moves ahead. That depth-7 search also scored every move.</p>
 ${shellCard(data)}
 
 <h2 id="self-shots">Below 50% live, strong models shoot themselves</h2>
@@ -85,14 +105,14 @@ ${shellCard(data)}
 <p>Shooting is also where much of the loss is. ${pct(headline.missedItemLossShare)} of all the win chance the models gave up came from taking a shot when an item scored higher.</p>
 ${figure("fig-self-shots", 1, selfShotFigure(findings), `Share of plain shots aimed at self. Strong models are Astra 6, Sol 6.1, Sonnet 5.5, Opus 5.5 and Terra 6.1 and 5.6, with ${count(headline.strongN)} shots below 50% live. Bars are 90% ranges.`)}
 
-<h2 id="thinking">${astraHigh?.short ?? "Astra 6 high"} reaches the top group on almost no thinking</h2>
+<h2 id="thinking">${astraHigh?.compactLabel ?? "Astra 6 high"} reaches the top group on almost no thinking</h2>
 <p>Each mark is one model setting, and a line joins one model\u2019s settings from least to most effort. The skill score is a rating from rounds won with the luck of the deal taken out, where 0 is the depth-7 search. The top group holds ${topModels.length} settings and the search. Their 90% ranges overlap, so they can\u2019t be put in order.</p>
-<p>Within a model, more effort mostly buys more skill. Across models the amount differs a lot. ${astraHigh?.short ?? ""} reports about ${tokens(astraHigh?.tokensPerMove ?? 0)} thinking tokens a move, and none at all on ${astraZero} of its moves. ${sonnetMax?.short ?? ""} reports about ${tokens(sonnetMax?.tokensPerMove ?? 0)}.</p>
+<p>Within a model, more effort mostly buys more skill. Across models the amount differs a lot. ${astraHigh?.compactLabel ?? ""} reports about ${tokens(astraHigh?.tokensPerMove ?? 0)} thinking tokens a move, and none at all on ${astraZero} of its moves. ${sonnetMax?.compactLabel ?? ""} reports about ${tokens(sonnetMax?.tokensPerMove ?? 0)}.</p>
 ${figure("fig-thinking", 2, thinkingFigure(configs), "Skill score against thinking tokens per move, log scale. Vertical bars are 90% ranges on the top group. The two companies may count thinking tokens differently.")}
 ${reasoningNotes}
 
 <h2 id="cost">Same top group, ${priceRatio(configs)}x the price</h2>
-<p>At list prices a match cost ${usd(cheapest?.cost ?? 0)} with ${cheapest?.short ?? ""} and ${usd(dearest?.cost ?? 0)} with ${dearest?.short ?? ""}. Both are in the top group. The dashed step marks the best skill score available at each price.</p>
+<p>At list prices a match cost ${usd(cheapest?.cost ?? 0)} with ${cheapest?.compactLabel ?? ""} and ${usd(dearest?.cost ?? 0)} with ${dearest?.compactLabel ?? ""}. Both are in the top group. The dashed step marks the best skill score available at each price.</p>
 ${figure("fig-cost", 3, costFigure(configs), "Skill score against cost per match at list price, log scale.")}
 <p>${headToHead.length === 2 ? "Two" : String(headToHead.length)} top settings also played the depth-7 search directly, with no judge. Neither record separates from an even split.</p>
 <div class="wide tables">${topGroupTable(configs)}${headToHeadTable(configs)}</div>
@@ -107,7 +127,7 @@ ${figure("fig-variance", 4, varianceFigure(findings), `Share of variance by sour
 <h2 id="limits">Limits</h2>
 <ul class="limits">
 <li>The depth-7 search is both an opponent and the judge of every move.</li>
-<li>The reasoning counts come from 41 summaries read by model readers, not checked by hand.</li>
+<li>The reasoning counts come from ${REASONING_SUMMARIES_READ} summaries read by model readers, not checked by hand.</li>
 <li>This is one game.</li>
 </ul>
 

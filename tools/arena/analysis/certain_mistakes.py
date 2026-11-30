@@ -10,27 +10,29 @@ A proven blank with a proven live next and a jammed opponent hides the opponent'
 blank is the fact pattern "proven blank, gave the turn away". Keeping the move is not proven better there, so it never enters a
 certain-mistake rate. Its decisions are split by what the depth-limited search of the regret database scored.
 
-"Proves" is the knowledge database (web/scripts/arena-knowledge.ts): the Bend belief over the player's own log. Excluded
-matches (a DeepSeek seat), unfinished matches and fallback moves are left out. With --doc FILE the tables replace the text between the tables markers of that file.
+"Proves" is the knowledge database (web/scripts/arena-knowledge.ts): the Bend belief over the player's own log. Both are read from
+the analysis database set (database_set.py). Excluded matches (a DeepSeek seat), unfinished matches and fallback moves are left out.
+With --doc FILE the tables replace the text between the tables markers of that file. With --opportunities PATH it writes the
+certain-mistakes database, which records the knowledge and regret inputs it was built from.
 
-    python3 tools/arena/analysis/certain_mistakes.py [--knowledge PATH] [--regret PATH] [--doc FILE] [--opportunities PATH]
+    python3 tools/arena/analysis/certain_mistakes.py [--analysis DIR] [--knowledge PATH] [--regret PATH] [--doc FILE] [--opportunities PATH]
 """
 
 import argparse
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-import analysis_cli
+import database_set
 import numpy as np
 from boot import DRAWS, interval
 from configs import config_effort, effort_rank
+from docs import publish
 from fmt import pct, table
-from load import connect
-from regret import run_of
 from rules import SAW_DAMAGE, WIN
 
 FEWEST_FOR_INTERVAL = 20
@@ -159,20 +161,17 @@ def decision(
     )
 
 
-def load(knowledge_path: Path, regret_path: Path) -> list[Decision]:
-    run_of(regret_path)
-    db = connect(str(knowledge_path), r=regret_path)
+def load(db: sqlite3.Connection) -> list[Decision]:
     rows = db.execute(
         """SELECT d.match_id, d.ordinal, d.player, p.model, p.effort, m.seed_block_id, d.chamber, d.source, d.shot, d.health_json, d.private_known,
                   d.own_items_json, d.opponent_items_json, d.remaining, g.values_json
-           FROM decisions d
-           JOIN matches m ON m.match_id = d.match_id AND m.status = 'completed' AND m.disposition IS NULL
-           JOIN players p ON p.match_id = d.match_id AND p.player = d.player
-           LEFT JOIN r.regret g ON g.match_id = d.match_id AND g.ordinal = d.ordinal AND g.status = 'searched'
+           FROM knowledge.decisions d
+           JOIN knowledge.matches m ON m.match_id = d.match_id AND m.status = 'completed' AND m.disposition IS NULL
+           JOIN knowledge.players p ON p.match_id = d.match_id AND p.player = d.player
+           LEFT JOIN regret.regret g ON g.match_id = d.match_id AND g.ordinal = d.ordinal AND g.status = 'searched'
            WHERE d.by_whom = 'agent' AND d.chamber IS NOT NULL
            ORDER BY d.match_id, d.ordinal""",
     ).fetchall()
-    db.close()
     return [decision(*row) for row in rows]
 
 
@@ -276,10 +275,12 @@ CREATE_OPPORTUNITIES = """CREATE TABLE opportunities (match_id TEXT NOT NULL, or
                                            outcome TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (match_id, ordinal)) WITHOUT ROWID"""
 
 
-def write_opportunities(decisions: list[Decision], path: Path) -> None:
+def write_opportunities(
+    decisions: list[Decision], path: Path, inputs: Mapping[str, str]
+) -> None:
+    """The certain-mistakes database of these decisions, recording the `inputs` of the set they were read from."""
     path.unlink(missing_ok=True)
-    db = sqlite3.connect(path)
-    with db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(CREATE_OPPORTUNITIES)
         db.executemany(
             "INSERT INTO opportunities VALUES (?, ?, ?, ?, ?, ?)",
@@ -302,33 +303,7 @@ def write_opportunities(decisions: list[Decision], path: Path) -> None:
         db.executemany(
             "INSERT INTO rates VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rate_rows(decisions)
         )
-    db.close()
-
-
-def require_matching(opportunities: Path, knowledge: Path, regret: Path) -> None:
-    """Stops unless the opportunities database holds what these knowledge and regret files give: same decisions, types and outcomes."""
-    expected = sorted(
-        (
-            d.match,
-            d.ordinal,
-            d.player,
-            d.pattern.name.lower(),
-            outcome_of(d).value,
-            d.source,
-        )
-        for d in load(knowledge, regret)
-    )
-    db = connect(str(opportunities))
-    stored = sorted(
-        db.execute(
-            "SELECT match_id, ordinal, player, type, outcome, source FROM opportunities"
-        )
-    )
-    db.close()
-    if stored != expected:
-        raise SystemExit(
-            f"{opportunities} was not built from {knowledge} and {regret} ({len(stored)} opportunities stored, {len(expected)} found); rerun certain_mistakes.py --opportunities"
-        )
+        database_set.write_provenance(db, inputs)
 
 
 def certain(decisions: list[Decision]) -> str:
@@ -414,18 +389,19 @@ def report(decisions: list[Decision]) -> str:
 
 
 def main() -> None:
-    def build(args: argparse.Namespace) -> str:
-        decisions = load(args.knowledge, args.regret)
-        if args.opportunities is not None:
-            write_opportunities(decisions, args.opportunities)
-        return report(decisions)
-
-    analysis_cli.main(
-        __doc__,
-        "tables",
-        build,
-        lambda parser: parser.add_argument("--opportunities", type=Path),
-    )
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    database_set.add_arguments(parser)
+    parser.add_argument("--doc", type=Path)
+    parser.add_argument("--opportunities", type=Path)
+    args = parser.parse_args()
+    with database_set.open_set(
+        database_set.paths_from(args), "knowledge", "regret"
+    ) as databases:
+        decisions = load(databases.db)
+        inputs = databases.inputs()
+    if args.opportunities is not None:
+        write_opportunities(decisions, args.opportunities, inputs)
+    publish(report(decisions), args.doc, "tables")
 
 
 if __name__ == "__main__":

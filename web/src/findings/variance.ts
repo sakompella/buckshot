@@ -2,9 +2,6 @@ import type { Findings, Split } from "./data.ts";
 import { drawing, LAYOUTS, pct, px, svgText, tipped } from "./svg.ts";
 import type { Layout } from "./svg.ts";
 
-// Figure 4: the variance of round-win share and of points lost per move split into model setting, seed, setting by
-// seed and the rest, as two 100% bars, with the seeds each needs for a repeatability of 0.9.
-
 const SEGMENTS: ReadonlyArray<readonly [keyof Split, string]> = [
   ["config", "the setting"],
   ["seed", "the seed"],
@@ -17,8 +14,7 @@ const FRAME = {
   narrow: { width: 360, height: 250, labelX: 0, barLeft: 0, barRight: 360, barHeight: 28, rows: [24, 96], noteX: 0 },
 } as const;
 
-/** Wide enough for its label inside the segment. */
-const FITS = 96;
+const MIN_INSIDE_LABEL_WIDTH = 96;
 
 const bar = (name: string, split: Split, layout: Layout, top: number): string => {
   const frame = FRAME[layout];
@@ -41,7 +37,7 @@ const bar = (name: string, split: Split, layout: Layout, top: number): string =>
   const configText = `setting ${pct(split.config)}`;
 
   const labels = [
-    configWidth >= FITS ? svgText(frame.barLeft + 8, textY, configText, ' class="v-in"') : svgText(frame.barLeft + configWidth + 8, textY, configText, ' class="v-out"'),
+    configWidth >= MIN_INSIDE_LABEL_WIDTH ? svgText(frame.barLeft + 8, textY, configText, ' class="v-in"') : svgText(frame.barLeft + configWidth + 8, textY, configText, ' class="v-out"'),
     svgText(frame.barRight - 8, textY, `rest ${pct(split.residual)}`, ' class="v-rest" text-anchor="end"'),
   ];
 
@@ -50,10 +46,8 @@ const bar = (name: string, split: Split, layout: Layout, top: number): string =>
   return [title, ...segments, ...labels].join("");
 };
 
-/** Seeds are whole: 64.6 needed reads 65. */
 const seeds = (value: number): string => String(Math.ceil(value));
 
-/** Figure 4 in both layouts. */
 export const varianceFigure = (findings: Findings): string => {
   const { gStudy } = findings;
 

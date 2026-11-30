@@ -1,8 +1,9 @@
 import type { Html, HtmlBuilder } from "foldkit/html";
 
+import { describeConfig, describeModel } from "../../arena/config-catalogue.ts";
 import { isOnline } from "../../site/online.ts";
 import type { Runs } from "../aggregates.ts";
-import { fmtPct, fmtRating, fmtShare, isFixedPlayer, isPromptedOff, PROVISIONAL_BELOW } from "./data.ts";
+import { fmtPct, fmtRating, fmtShare, PROVISIONAL_BELOW } from "./data.ts";
 import { MOVE_ELO } from "./derived.ts";
 import type { Derived } from "./derived.ts";
 import { forestView } from "./forest.ts";
@@ -27,7 +28,7 @@ const gapText = (gap: number, interval: { readonly lo: number; readonly hi: numb
 
 /** The language-model configs that played the depth-7 engine directly: their rounds won, and their rating minus the engine's. */
 const engineRecordView = (h: H, derived: Derived): ReadonlyArray<Html> => {
-  const played = derived.everyPooled.flatMap((config) => (config.vsEngine === null || config.vsEngine.rate === null || isFixedPlayer(config.model) ? [] : [{ config, record: config.vsEngine, rate: config.vsEngine.rate }]));
+  const played = derived.everyPooled.flatMap((config) => (config.vsEngine === null || config.vsEngine.rate === null || describeModel(config.model).kind !== "model" ? [] : [{ config, record: config.vsEngine, rate: config.vsEngine.rate }]));
 
   return played.length === 0
     ? []
@@ -49,7 +50,7 @@ const engineRecordView = (h: H, derived: Derived): ReadonlyArray<Html> => {
 
 /** One result for the hero: the top-ranked language-model config's headline rating against the depth-7 engine, at 0. */
 export const leadFinding = (derived: Derived): string | null => {
-  const top = derived.everyPooled.filter(({ key, model }) => !isFixedPlayer(model) && derived.ranks.has(key)).toSorted((left, right) => (derived.ranks.get(left.key) ?? 0) - (derived.ranks.get(right.key) ?? 0))[0];
+  const top = derived.everyPooled.filter(({ key, model }) => describeModel(model).kind === "model" && derived.ranks.has(key)).toSorted((left, right) => (derived.ranks.get(left.key) ?? 0) - (derived.ranks.get(right.key) ?? 0))[0];
   const rating = top === undefined ? undefined : derived.ratings.get(top.key);
 
   return top === undefined || rating === undefined ? null : `The top-ranked model config, ${top.label}, has a ${derived.ratingName} of ${fmtRating(rating.rating)} against the depth-7 search engine at 0${rating.engineGap === undefined ? "" : ` (${INTERVAL_PERCENT} interval of the gap ${fmtRating(rating.engineGap.lo)} to ${fmtRating(rating.engineGap.hi)})`}.`;
@@ -96,7 +97,7 @@ export const howView = (h: H): Html =>
 /** Run dates, conditions, the ratings, and what the comparison cannot settle. */
 export const aboutView = (h: H, derived: Derived): Html => {
   const hasLuck = derived.everyPooled.some(({ luckRating }) => luckRating !== null);
-  const promptedOff = derived.everyPooled.filter(isPromptedOff).map(({ label }) => label);
+  const promptedOff = derived.everyPooled.filter(({ model, effort }) => describeConfig(model, effort).isPromptedOff).map(({ label }) => label);
   const { blocks, unpaired } = derived.seedBlocks;
 
   return h.div(

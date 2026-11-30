@@ -1,8 +1,7 @@
 //! The static evaluation (`player/evaluation.bend`).
 
-use buckshot_rules::{Item, Seat, SeatRecord, Shell, Slots, State, alive, players_seat};
+use buckshot_rules::{Item, Seat, SeatRecord, Shell, Slots, State};
 
-use crate::belief::clue_holds;
 use crate::num::Real;
 use crate::types::{WIN, World};
 
@@ -43,9 +42,9 @@ fn estimate(state: &State, me: Seat, knowledge: bool) -> u32 {
     let total = state.players.entries().fold(0u32, |total, (seat, player)| {
         total.wrapping_add(seat_weight(player, turn == Some(seat)))
     });
-    let own = players_seat(&state.players, me);
+    let own = state.players.get(me).unwrap_or(SeatRecord::FRESH);
     let weight = seat_weight(own, turn == Some(me));
-    let bonus = if knowledge && alive(own.health) { 25 } else { 0 };
+    let bonus = if knowledge && own.health > 0 { 25 } else { 0 };
     Real::per_million(weight.wrapping_add(bonus), total.wrapping_add(bonus).max(1))
 }
 
@@ -59,7 +58,7 @@ pub fn state_value(state: &State, won: Option<Seat>, me: Seat, knowledge: bool) 
 }
 
 fn same_chamber(worlds: &[World], shell: Shell) -> bool {
-    worlds.iter().all(|world| clue_holds(world.state.world.gun, 0, shell))
+    worlds.iter().all(|world| world.state.world.gun.nth(0) == Some(shell))
 }
 
 /// `known`: every world agrees on the chambered shell.
