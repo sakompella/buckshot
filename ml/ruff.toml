@@ -1,3 +1,5 @@
+# ml/'s ruff settings, over the workspace's in ../pyproject.toml.
+extend = "../pyproject.toml"
 line-length = 140
 
 [lint]

@@ -13,6 +13,7 @@ Research on Buckshot Roulette. A multiplayer rules library in Bend, agent tools,
 
 - Use `nix develop`. It pins Bend 2.0.40, bun, Python and Rust.
 - Rust is one Cargo workspace at the root. A bare `cargo` command builds its default members, the `sim/rust/` crates; build the `ml/` crates with `-p`.
+- Python is one uv workspace at the root (`pyproject.toml`, `uv.lock`) with the members `tools/` and `ml/`. The dev shell's Python env is `tools/` alone; PyTorch is the `train` extra of `ml/`.
 - Run heavy jobs (`buckshot-search`, `score_regret.py`, `aivat.py`, imports, `cargo test`, mutants, `check.sh`) through `dev heavy --mem SIZE --`, with the peak memory declared.
 
 ## Checks

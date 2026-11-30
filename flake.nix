@@ -62,15 +62,17 @@
           })) hookConfig);
         });
 
-      # Python: tools/ (pyproject.toml + uv.lock) as a uv2nix virtualenv, providing the
-      # `dev` command and everything the tools/ scripts and tests need. Its source is only
-      # what the package build reads, so an analysis edit does not rebuild the env.
+      # Python: the uv workspace (pyproject.toml + uv.lock at the root) as a uv2nix virtualenv of
+      # tools/ alone, providing the `dev` command and everything the tools/ scripts and tests need,
+      # and NumPy for the ml/ tests that run without PyTorch. ml/ is a member, so its pyproject.toml
+      # is in the source, but its maturin package is not selected and never built. The source is
+      # only what the package build reads, so an analysis edit does not rebuild the env.
       toolsEnv = pkgs:
         let
           workspace = uv2nix.lib.workspace.loadWorkspace {
             workspaceRoot = lib.fileset.toSource {
-              root = ./tools;
-              fileset = lib.fileset.unions [ ./tools/pyproject.toml ./tools/uv.lock ./tools/dev/src ];
+              root = ./.;
+              fileset = lib.fileset.unions [ ./pyproject.toml ./uv.lock ./tools/pyproject.toml ./tools/dev/src ./ml/pyproject.toml ];
             };
           };
           pythonSet = (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python3; }).overrideScope
@@ -78,7 +80,8 @@
               pyproject-build-systems.overlays.wheel
               (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
             ]);
-        in pythonSet.mkVirtualEnv "buckshot-tools-env" workspace.deps.default;
+        in pythonSet.mkVirtualEnv "buckshot-tools-env" { buckshot-tools = [ ]; };
+
     in {
       packages = forEachSystem (pkgs: rec {
         bend = pkgs.callPackage ./nix/bend.nix { };
@@ -95,14 +98,14 @@
             nativeBuildInputs = [ (toolsEnv pkgs) self.packages.${system}.bend pkgs.nodejs_22 pkgs.ruff pkgs.ty ];
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./tools ./web ./sim ];
+              fileset = lib.fileset.unions [ ./pyproject.toml ./tools ./web ./sim ];
             };
           } ''
             cp -r $src src && chmod -R u+w src && cd src
             export HOME=$TMPDIR
             ruff check tools
             ruff format --check tools
-            ty check --project tools --python ${toolsEnv pkgs} tools
+            ty check --project . --python ${toolsEnv pkgs} tools
             (cd tools/arena && python -m unittest discover -s . -p 'test_*.py')
             (cd tools/arena/analysis && python -m unittest discover -s .)
             (cd tools/dev && BUCKSHOT_HEAVY_MEM_BUDGET=8G python -m unittest discover -s tests -t .)
@@ -116,7 +119,7 @@
             name = "ml-checks";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./clippy.toml ./rustfmt.toml ./ml ./sim/rust ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./clippy.toml ./rustfmt.toml ./pyproject.toml ./ml ./sim/rust ];
             };
             cargoDeps = cargoDepsFor pkgs;
             nativeBuildInputs = [ pkgs.rustPlatform.cargoSetupHook (toolchainFor pkgs) (toolsEnv pkgs) pkgs.ruff ];
@@ -153,7 +156,7 @@
               toolchain pkgs.rust-analyzer pkgs.cargo-mutants pkgs.pre-commit pkgs.resvg ];
             BEND = "${bend}/bin/bend";
             BENDTT = "${bendtt}/bin/bendtt";
-            # The tools env already has everything in tools/uv.lock.
+            # The tools env already has the tools/ packages of uv.lock.
             UV_NO_SYNC = "1";
             UV_PYTHON_DOWNLOADS = "never";
           } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

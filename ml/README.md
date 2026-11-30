@@ -14,8 +14,10 @@ depend on: `buckshot-rules` and, for the search-labelled dataset,
 so build the ml crates with `-p`. They keep their own lint tables (`unsafe_code`
 forbidden, clippy's pedantic lints warned): the strict workspace lints of
 `sim/rust` (`float_arithmetic` forbidden among them), its feature matrix and its
-pre-commit hooks do not cover `ml/`. `ruff.toml` here covers both Python
-packages.
+pre-commit hooks do not cover `ml/`. `pyproject.toml` is a member of the
+repository's uv workspace (the root `pyproject.toml` and `uv.lock`), and
+`ruff.toml` here sets ml's ruff rules for both Python packages over the
+workspace's.
 
 | path | what |
 |------|------|
