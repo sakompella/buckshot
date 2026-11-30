@@ -33,6 +33,7 @@ The arena plays seeded matches in both seat orders and logs every model call wit
 | `sim/rust/` | The Rust port of the rules and the search, checked against Bend. It scores moves for the arena. |
 | `web/` | The TypeScript side. It has the MCP server, the arena runner, the local arena viewer and the static findings site. |
 | `tools/arena/` | Python analysis. It covers luck-adjusted ratings, move regret and the self-shooting study. |
+| `mimic/` | Imitation of the arena's LLM players: a Rust extractor and the Python models, built on the `rl/` environment. |
 | `dev/` | The `dev` command line for heavy jobs and checks. |
 | `flake.nix` | The pinned toolchain (Bend, bun, Python, Rust) and the flake checks. |
 

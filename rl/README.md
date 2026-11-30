@@ -27,6 +27,8 @@ lockfile, and none of them cover `rl/`.
 | `bench.py` | Steps per second under random legal actions. |
 | `pyproject.toml` | maturin metadata for a wheel of `py/` and `python/`. |
 
+`../mimic/` imitates the arena's LLM players on top of this package.
+
 ## Play against a checkpoint
 
 ```bash

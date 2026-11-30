@@ -1,6 +1,6 @@
 # The RL environment over buckshot-rules: its own workspace, so sim/rust keeps
 # its lints, hooks and vendored lockfile. `core` is safe Rust; `py` is the
-# PyO3/NumPy binding (see README.md).
+# PyO3/NumPy binding.
 [workspace]
 resolver = "3"
 members = ["core", "py"]
