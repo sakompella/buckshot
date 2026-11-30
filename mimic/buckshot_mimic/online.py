@@ -4,8 +4,8 @@
     python -m buckshot_mimic.online h2h --dataset llm-traces --checkpoint ceh.pt --opponents ppo-eh=ppo-eh.pt --out h2h.json
     python -m buckshot_mimic.online regret --dataset llm-traces --eval-set eval-d7.npz --runs ceh=ceh.pt --out regret.json
 
-A mimic is the trained model fixed to one config's persona (`PersonaBound`),
-one per `--configs` entry (default: every config of the dataset). Mimics
+A mimic is the trained model fixed to one persona (`PersonaBound`), one per
+`--personas` entry (default: every persona of the dataset). Mimics
 sample at `--temperature` (default 0.85), or play the argmax with `--greedy`.
 
 - `engine`: `evaluate_vs_search` against Engine/2 (`d2`: depth 2, budget
@@ -44,12 +44,12 @@ ENGINES = {
 CATEGORIES = ("use:phone", "steal", "shoot:self")
 
 
-def mimics(checkpoint: str, meta: dict, configs: list[str] | None) -> dict[str, PersonaBound]:
+def mimics(checkpoint: str, meta: dict, personas: list[str] | None) -> dict[str, PersonaBound]:
     model, _ = load(checkpoint)
     out = {}
-    for c in configs or meta["configs"]:
-        m, e = c.split("|")
-        out[c] = PersonaBound(model, meta["models"].index(m), meta["efforts"].index(e), meta["configs"].index(c)).eval()
+    for persona in personas or meta["personas"]:
+        m, e = persona.split("|")
+        out[persona] = PersonaBound(model, meta["models"].index(m), meta["efforts"].index(e), meta["personas"].index(persona)).eval()
     return out
 
 
@@ -64,7 +64,7 @@ def public(res: dict) -> dict:
 
 def cmd_engine(args) -> None:
     res = {}
-    for c, pol in mimics(args.checkpoint, load_meta(args.dataset), args.configs).items():
+    for persona, pol in mimics(args.checkpoint, load_meta(args.dataset), args.personas).items():
         started = time.perf_counter()
         r = evaluate_vs_search(
             pol,
@@ -77,10 +77,10 @@ def cmd_engine(args) -> None:
             device="cpu",
             **ENGINES[args.engine],
         )
-        res[c] = public(r)
+        res[persona] = public(r)
         print(
-            f"[{c} vs Engine/{args.engine}] match={r['match_win_share']:.3f} ci={r['match_win_ci90']} round={r['round_win_share']:.3f} "
-            f"{time.perf_counter() - started:.0f}s",
+            f"[{persona} vs Engine/{args.engine}] match={r['match_win_share']:.3f} ci={r['match_win_ci90']} "
+            f"round={r['round_win_share']:.3f} {time.perf_counter() - started:.0f}s",
             flush=True,
         )
         write(res, args.out)
@@ -145,8 +145,8 @@ def balanced(a: Player, b: Player, per_side: int, seed: int) -> dict:
 
 def cmd_h2h(args) -> None:
     temperature = None if args.greedy else args.temperature
-    found = mimics(args.checkpoint, load_meta(args.dataset), args.configs)
-    players = {c: Player(p, temperature, 7 + i) for i, (c, p) in enumerate(found.items())}
+    found = mimics(args.checkpoint, load_meta(args.dataset), args.personas)
+    players = {persona: Player(p, temperature, 7 + i) for i, (persona, p) in enumerate(found.items())}
     opponents = named_paths(args.opponents)
     for i, (name, path) in enumerate(opponents.items()):
         players[name] = Player(load_checkpoint(path, "cpu")[0], None, 100 + i)
@@ -201,8 +201,8 @@ def cmd_regret(args) -> None:
     out["refs"] = {name: profile(load_checkpoint(path, "cpu")[0].eval()) for name, path in named_paths(args.refs).items()}
     meta = load_meta(args.dataset)
     for run, path in named_paths(args.runs).items():
-        out["runs"][run] = {c: profile(p) for c, p in mimics(path, meta, args.configs).items()}
-        print(run, json.dumps({c: v["sampled"] for c, v in out["runs"][run].items()})[:2000], flush=True)
+        out["runs"][run] = {persona: profile(p) for persona, p in mimics(path, meta, args.personas).items()}
+        print(run, json.dumps({persona: v["sampled"] for persona, v in out["runs"][run].items()})[:2000], flush=True)
     write(out, args.out)
 
 
@@ -211,7 +211,7 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=4)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--dataset", required=True, help="PREFIX of PREFIX.meta.json, the persona vocabulary")
-    common.add_argument("--configs", nargs="*", metavar="MODEL|EFFORT", help="the personas to play (default: all)")
+    common.add_argument("--personas", nargs="*", metavar="MODEL|EFFORT", help="the personas to play (default: all)")
     common.add_argument("--temperature", type=float, default=0.85, help="mimics sample their softmax at this temperature")
     common.add_argument("--out", required=True)
     decoding = argparse.ArgumentParser(add_help=False)

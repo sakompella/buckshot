@@ -4,7 +4,7 @@
         --refs ppo-eh=ppo-eh.pt --personas "model-a|xhigh" "model-b|off" --out offline.json
 
 For each `--runs NAME=PATH` model: top-1, top-3, NLL and calibration, overall
-and per config, with each config's predicted and real action profile; the same
+and per persona, with each persona's predicted and real action profile; the same
 metrics with the personas shuffled across rows; and, on identical states, how
 often each pair of `--personas` disagree (argmax and total variation). A
 looped model also gets its NLL after every loop, per effort. `--refs` scores
@@ -105,7 +105,9 @@ def main() -> None:
     ap.add_argument("--dataset", required=True, help="PREFIX of PREFIX.npz and PREFIX.meta.json")
     ap.add_argument("--runs", nargs="+", required=True, metavar="NAME=PATH", help="buckshot_mimic.train checkpoints")
     ap.add_argument("--refs", nargs="*", default=[], metavar="NAME=PATH", help="unconditioned buckshot_rl checkpoints")
-    ap.add_argument("--personas", nargs="*", default=[], metavar="MODEL|EFFORT", help="configs compared on identical states")
+    ap.add_argument(
+        "--personas", nargs="*", default=[], metavar="MODEL|EFFORT", help="personas whose predictions are compared on identical states"
+    )
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -113,7 +115,7 @@ def main() -> None:
     data, meta = load_dataset(args.dataset)
     val = np.flatnonzero(data["split"] == 2)
     a = data["action"][val]
-    cfgs = meta["configs"]
+    dataset_personas = meta["personas"]
     pair = data["pair_id"][val]
     names = meta["action_names"]
     cats = sorted({category(n) for n in names})
@@ -131,7 +133,7 @@ def main() -> None:
         lp = np.concatenate(lps)
         out["references"][ref] = {
             "overall": metrics(lp, a),
-            "per_config": {cfgs[c]: metrics(lp[pair == c], a[pair == c]) for c in np.unique(pair)},
+            "per_persona": {dataset_personas[c]: metrics(lp[pair == c], a[pair == c]) for c in np.unique(pair)},
         }
         print(ref, out["references"][ref]["overall"], flush=True)
 
@@ -145,7 +147,7 @@ def main() -> None:
             "epochs_run": len(ck["log"]),
             "params": sum(p.numel() for n, p in model.named_parameters() if not n.startswith("critic.")),
             "overall": metrics(lp, a),
-            "per_config": {},
+            "per_persona": {},
         }
         p = np.exp(lp)
         for c in np.unique(pair):
@@ -156,20 +158,20 @@ def main() -> None:
             m["action_profile_tv"] = float(0.5 * np.abs(pred - real).sum())
             m["action_profile_pred"] = dict(zip(cats, np.round(pred * 100, 2).tolist(), strict=True))
             m["action_profile_real"] = dict(zip(cats, np.round(real * 100, 2).tolist(), strict=True))
-            res["per_config"][cfgs[c]] = m
+            res["per_persona"][dataset_personas[c]] = m
         perm = rng.permutation(len(val))
         shuffled = tuple(data[k][val][perm] for k in ("model_id", "effort_id", "pair_id"))
         res["persona_shuffled"] = metrics(logp_with(model, data, val, shuffled), a)
         preds, probs = {}, {}
-        for pc in args.personas:
-            mdl, eff = pc.split("|")
+        for persona in args.personas:
+            mdl, eff = persona.split("|")
             ids = (
                 np.full(len(val), meta["models"].index(mdl)),
                 np.full(len(val), meta["efforts"].index(eff)),
-                np.full(len(val), cfgs.index(pc)),
+                np.full(len(val), dataset_personas.index(persona)),
             )
-            lpc = logp_with(model, data, val, ids)
-            preds[pc], probs[pc] = lpc.argmax(1), np.exp(lpc)
+            lp_persona = logp_with(model, data, val, ids)
+            preds[persona], probs[persona] = lp_persona.argmax(1), np.exp(lp_persona)
         pairs = {}
         for x, y in itertools.combinations(args.personas, 2):
             pairs[f"{x} vs {y}"] = {
@@ -178,16 +180,20 @@ def main() -> None:
             }
         if args.personas:
             first = preds[args.personas[0]]
-            any_disagree = np.any([preds[pc] != first for pc in args.personas], axis=0)
+            any_disagree = np.any([preds[persona] != first for persona in args.personas], axis=0)
             res["counterfactual"] = {
                 "personas": args.personas,
                 "pairs": pairs,
                 "any_disagree_pct": float(any_disagree.mean() * 100),
                 "greedy_profile_pct": {
-                    pc: dict(
-                        zip(cats, np.round(np.bincount(cat_of[preds[pc]], minlength=len(cats)) / len(val) * 100, 2).tolist(), strict=True)
+                    persona: dict(
+                        zip(
+                            cats,
+                            np.round(np.bincount(cat_of[preds[persona]], minlength=len(cats)) / len(val) * 100, 2).tolist(),
+                            strict=True,
+                        )
                     )
-                    for pc in args.personas
+                    for persona in args.personas
                 },
             }
         if ck["arch_key"] == "looped":
