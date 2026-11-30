@@ -37,7 +37,6 @@ import numpy as np
 
 from ._native import NativePlayMatch
 
-DEFAULT_CHECKPOINT = "ppo-100m.pt"
 PAGE = Path(__file__).with_name("play.html")
 TOP_MOVES = 5
 MAX_SEED = (1 << 53) - 1
@@ -463,9 +462,7 @@ def run_cli(session: Session, steps: list[dict[str, Any]]) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m buckshot_rl.play", description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--checkpoint", default=DEFAULT_CHECKPOINT, help="a policy checkpoint, MLP or entity-history (default: %(default)s)"
-    )
+    parser.add_argument("--checkpoint", required=True, help="a policy checkpoint, MLP or entity-history")
     parser.add_argument("--seats", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=3)
     parser.add_argument("--seat", choices=("0", "1", "2", "3", "random"), default="random", help="your table position")

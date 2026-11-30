@@ -85,6 +85,8 @@ uv pip install --python /tmp/rl-venv/bin/python --no-build-isolation --no-deps p
 /tmp/rl-venv/bin/python -m unittest discover -s rl/python/buckshot_rl -t rl/python -v
 ```
 
+Two tests load a trained checkpoint and skip unless `BUCKSHOT_PPO_100M` points at `ppo-100m.pt`.
+
 ## What an environment is
 
 Each environment plays matches of 1 to 3 default rounds at a table of 2, 3

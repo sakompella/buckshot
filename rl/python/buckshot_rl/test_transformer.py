@@ -12,7 +12,7 @@ import numpy as np
 from buckshot_rl import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, BuckshotVecEnv, generate_sft_dataset
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
-PPO_100M = "ppo-100m.pt"
+PPO_100M = os.environ.get("BUCKSHOT_PPO_100M", "")
 
 if HAVE_TORCH:
     import torch
@@ -136,7 +136,7 @@ class Policy(unittest.TestCase):
             self.assertIsInstance(loaded_mlp, BuckshotPolicy)
             torch.testing.assert_close(loaded_mlp.logits(obs, masks, history), mlp.logits(obs, masks))
 
-    @unittest.skipUnless(os.path.exists(PPO_100M), "needs the ppo-100m checkpoint")
+    @unittest.skipUnless(os.path.isfile(PPO_100M), "set BUCKSHOT_PPO_100M to the ppo-100m checkpoint")
     def test_the_ppo_100m_checkpoint_still_loads(self) -> None:
         policy, checkpoint = load_checkpoint(PPO_100M)
         self.assertNotIn("arch", checkpoint)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -16,10 +17,11 @@ from typing import Any
 import numpy as np
 
 from buckshot_rl._native import HISTORY_DIM, HISTORY_LEN, NUM_ACTIONS, OBS_DIM, PRIV_OBS_DIM, NativePlayMatch
-from buckshot_rl.play import DEFAULT_CHECKPOINT, Bot, Session, Settings, make_server, softmax
+from buckshot_rl.play import Bot, Session, Settings, make_server, softmax
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
-HAVE_POLICY = HAVE_TORCH and Path(DEFAULT_CHECKPOINT).exists()
+PPO_100M = os.environ.get("BUCKSHOT_PPO_100M", "")
+HAVE_POLICY = HAVE_TORCH and Path(PPO_100M).is_file()
 SECRETS = {"glimpse", "clue", "no_clue"}
 
 
@@ -140,7 +142,7 @@ class SessionPlay(unittest.TestCase):
         if HAVE_POLICY:
             from buckshot_rl.play import PolicyBot
 
-            self.check_whole_match(PolicyBot(DEFAULT_CHECKPOINT), seats=2, critic=True)
+            self.check_whole_match(PolicyBot(PPO_100M), seats=2, critic=True)
         else:
             self.check_whole_match(UniformBot(), seats=2, critic=False)
 
