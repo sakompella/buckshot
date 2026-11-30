@@ -1,5 +1,5 @@
 """Buckshot developer commands. Run from anywhere in the repo:
-`uv run --project dev dev ...`, `nix run .#dev -- ...`, or `dev ...` inside `nix develop`."""
+`uv run --project tools dev ...`, `nix run .#dev -- ...`, or `dev ...` inside `nix develop`."""
 
 import argparse
 import fcntl

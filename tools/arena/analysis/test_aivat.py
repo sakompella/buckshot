@@ -4,8 +4,9 @@ import itertools
 import unittest
 from contextlib import closing
 
-import aivat
 import numpy as np
+
+import aivat
 from testdb import ANALYSIS, database, events, insert
 
 

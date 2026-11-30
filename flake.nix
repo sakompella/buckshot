@@ -56,17 +56,23 @@
           })) hookConfig);
         });
 
-      # Python: dev/ (pyproject.toml + uv.lock) as a uv2nix virtualenv,
-      # providing the `dev` app and everything the dev/ tests need.
-      devEnv = pkgs:
+      # Python: tools/ (pyproject.toml + uv.lock) as a uv2nix virtualenv, providing the
+      # `dev` command and everything the tools/ scripts and tests need. Its source is only
+      # what the package build reads, so an analysis edit does not rebuild the env.
+      toolsEnv = pkgs:
         let
-          workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./dev; };
+          workspace = uv2nix.lib.workspace.loadWorkspace {
+            workspaceRoot = lib.fileset.toSource {
+              root = ./tools;
+              fileset = lib.fileset.unions [ ./tools/pyproject.toml ./tools/uv.lock ./tools/dev/src ];
+            };
+          };
           pythonSet = (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python3; }).overrideScope
             (lib.composeManyExtensions [
               pyproject-build-systems.overlays.wheel
               (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
             ]);
-        in pythonSet.mkVirtualEnv "buckshot-dev-env" workspace.deps.default;
+        in pythonSet.mkVirtualEnv "buckshot-tools-env" workspace.deps.default;
     in {
       packages = forEachSystem (pkgs: rec {
         bend = pkgs.callPackage ./nix/bend.nix { };
@@ -74,34 +80,34 @@
       });
 
       # cargoRoot: Cargo.lock is the workspace's, not at the repository root.
-      # arena-python: ruff, ruff format and ty over tools/arena and dev, then the tools/arena, tools/arena/analysis and dev/tests
-      # unit tests, in the dev/ env (some call Bend and node). Its source is only what those read, so a docs change does not rerun it.
+      # arena-python: ruff, ruff format and ty over tools/, then the tools/arena, tools/arena/analysis and tools/dev
+      # unit tests, in the tools/ env (some call Bend and node). Its source is only what those read, so a docs change does not rerun it.
       checks = forEachSystem (pkgs:
         let system = pkgs.stdenv.hostPlatform.system; in
         lib.optionalAttrs (hooks ? ${system}) { pre-commit-check = hooks.${system}.overrideAttrs { cargoRoot = "sim/rust"; }; }
         // {
           arena-python = pkgs.runCommand "arena-python-tests" {
-            nativeBuildInputs = [ (devEnv pkgs) self.packages.${system}.bend pkgs.nodejs_22 pkgs.ruff pkgs.ty ];
+            nativeBuildInputs = [ (toolsEnv pkgs) self.packages.${system}.bend pkgs.nodejs_22 pkgs.ruff pkgs.ty ];
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./tools ./dev ./web ./sim ];
+              fileset = lib.fileset.unions [ ./tools ./web ./sim ];
             };
           } ''
             cp -r $src src && chmod -R u+w src && cd src
             export HOME=$TMPDIR
-            ruff check --config dev/pyproject.toml tools/arena dev
-            ruff format --config dev/pyproject.toml --check tools/arena dev
-            ty check --project dev --python ${devEnv pkgs} tools/arena dev
+            ruff check tools
+            ruff format --check tools
+            ty check --project tools --python ${toolsEnv pkgs} tools
             (cd tools/arena && python -m unittest discover -s . -p 'test_*.py')
             (cd tools/arena/analysis && python -m unittest discover -s .)
-            (cd dev && BUCKSHOT_HEAVY_MEM_BUDGET=8G python -m unittest discover -s tests -t .)
+            (cd tools/dev && BUCKSHOT_HEAVY_MEM_BUDGET=8G python -m unittest discover -s tests -t .)
             touch $out
           '';
         });
 
       apps = forEachSystem (pkgs: {
-        # `nix run .#dev -- ...`: the dev/ package's commands in the uv2nix virtualenv.
-        dev = { type = "app"; program = "${devEnv pkgs}/bin/dev"; };
+        # `nix run .#dev -- ...`: the `dev` command of tools/ in the uv2nix virtualenv.
+        dev = { type = "app"; program = "${toolsEnv pkgs}/bin/dev"; };
       });
 
       devShells = forEachSystem (pkgs:
@@ -112,11 +118,11 @@
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./sim/rust/rust-toolchain.toml;
         in {
           default = pkgs.mkShell ({
-            packages = [ bend pkgs.bun pkgs.nodejs_22 (devEnv pkgs) pkgs.uv
+            packages = [ bend pkgs.bun pkgs.nodejs_22 (toolsEnv pkgs) pkgs.uv
               toolchain pkgs.rust-analyzer pkgs.cargo-mutants pkgs.pre-commit pkgs.resvg ];
             BEND = "${bend}/bin/bend";
             BENDTT = "${bendtt}/bin/bendtt";
-            # The dev env already has everything in dev/uv.lock.
+            # The tools env already has everything in tools/uv.lock.
             UV_NO_SYNC = "1";
             UV_PYTHON_DOWNLOADS = "never";
           } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

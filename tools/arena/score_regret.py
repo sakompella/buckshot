@@ -38,8 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "dev/src"))
-from buckshot_dev import cli
 
 FEATURES = "f64,seats-2"
 EVALUATOR = "bounded-v1-f64-unpruned"
@@ -433,8 +431,9 @@ def main() -> None:
     if (
         "BUCKSHOT_HEAVY_MEM" not in os.environ
     ):  # not in the queue yet: run again through it, declaring the memory the settings need
-        sys.exit(
-            cli.heavy_cmd([sys.executable, *sys.argv], str(declared_memory(settings)))
+        mem = str(declared_memory(settings))
+        os.execvp(
+            "dev", ["dev", "heavy", "--mem", mem, "--", sys.executable, *sys.argv]
         )
     matches = set(args.matches.read_text().split()) if args.matches else None
     listed = (

@@ -18,9 +18,10 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
+import numpy as np
+
 import aivat
 import bt
-import numpy as np
 from configs import config_label
 from database_set import Paths, read_only
 from load import round_winners

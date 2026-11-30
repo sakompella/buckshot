@@ -27,8 +27,9 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-import database_set
 import numpy as np
+
+import database_set
 from boot import DRAWS, interval
 from configs import config_effort, effort_rank
 from docs import publish
