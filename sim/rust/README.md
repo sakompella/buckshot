@@ -1,21 +1,21 @@
 # sim/rust
 
 A Rust port of the Buckshot rules and of the minimax player. The Bend code in
-`sim/bend-mp/` is the source of truth: Rust is checked against it, and Bend
+`sim/bend/` is the source of truth: Rust is checked against it, and Bend
 wins any disagreement.
 Production regret scoring runs the Rust search.
 
 ## Crates
 
-- `rules/` (`buckshot-rules`): the simple machine from `sim/bend-mp/simple/`.
+- `rules/` (`buckshot-rules`): the simple machine from `sim/bend/simple/`.
   The state is one `Copy` value; a step does not allocate. `seats-2-4` holds
   every table and `seats-2` only the two-seat one. Its `view` module projects
   what one seat sees (the board and its log) and what the player's belief reads
   from them: the state behind an Idle board, the shell orders and the dealt loads.
   Its `Observer` keeps that reading up to date answer by answer for every seat,
   without allocating, and builds one seat's `View` (the RL environment in
-  `rl/` observes through it).
-- `search/` (`buckshot-search`): the player from `sim/bend-mp/player/`,
+  `ml/` observes through it).
+- `search/` (`buckshot-search`): the player from `sim/bend/player/`,
   as a library and the `buckshot-search` CLI. It has two evaluators:
   - `compat` (the `f32` build only) is Bend's search, bit for bit.
   - `bounded-v1` is the box search that production uses, run with
@@ -30,7 +30,7 @@ Production regret scoring runs the Rust search.
 
 ## How Rust is checked against Bend
 
-1. Tape replay (`rules/tests/tapes.rs`). `sim/bend-mp/test/rust-tapes.mjs` plays
+1. Tape replay (`rules/tests/tapes.rs`). `sim/bend/test/rust-tapes.mjs` plays
    Bend games and writes every state, request, answer, next state and notes.
    Rust replays each step and must give the same result. The modes cover random
    configs, item-heavy games, out-of-range answers, hand-made edge cases and

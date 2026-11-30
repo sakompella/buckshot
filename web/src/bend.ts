@@ -584,7 +584,7 @@ export const answerPrompt = (game: Game, ticket: Ticket, seat: Seat, index: numb
 
 /**
  * Which of these prompts the Bend driver serves first (R.prompt.next in
- * sim/bend-mp/driver.bend): a seat holding an item places it, otherwise the
+ * sim/bend/driver.bend): a seat holding an item places it, otherwise the
  * seat with the fewest grants this distribution grabs, ties going to the first
  * seat after the first shooter. A malformed answer is a Bend contract bug and throws.
  */

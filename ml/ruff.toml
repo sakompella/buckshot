@@ -1,0 +1,9 @@
+# ml/'s ruff settings, over the workspace's in ../pyproject.toml.
+extend = "../pyproject.toml"
+line-length = 140
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[lint.isort]
+known-first-party = ["buckshot_mimic", "buckshot_ml"]

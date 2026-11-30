@@ -1,4 +1,4 @@
-//! The Buckshot minimax player (`sim/bend-mp/player/`), mirrored from Bend.
+//! The Buckshot minimax player (`sim/bend/player/`), mirrored from Bend.
 //!
 //! Bend is the source of truth. Each module follows one player file, with
 //! the same F32 operations in the same order, so an analysis here matches

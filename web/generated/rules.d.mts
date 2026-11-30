@@ -1,4 +1,4 @@
-// Hand-written types for the Bend JS build of sim/bend-mp/web.bend, which
+// Hand-written types for the Bend JS build of sim/bend/web.bend, which
 // `bun run rules` writes next to this file as rules.mjs. Every value is a Bend
 // constructor object ({ $: "<Name>", ...fields }, the bare constructor name); Nat is a number
 // (Bend checks it lies in 0..2^53).

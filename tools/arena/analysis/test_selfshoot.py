@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+
 import selfshoot as ss
 from database_set import Paths, open_set
 from testdb import (

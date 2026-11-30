@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-// The UI's view of the Bend domain (sim/bend-mp/domain.bend). Only
+// The UI's view of the Bend domain (sim/bend/domain.bend). Only
 // web/src/bend.ts builds these values from Bend output.
 
 export const Seat = Schema.Literals([0, 1, 2, 3]);

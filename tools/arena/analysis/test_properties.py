@@ -3,13 +3,14 @@
 import random
 import unittest
 
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
 import boot
 import bt
 import cv
 import net_points
 import stats
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
 from load import Game
 
 settings.register_profile(

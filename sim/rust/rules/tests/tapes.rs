@@ -1,4 +1,4 @@
-//! Replays Bend tapes of the simple machine (sim/bend-mp/test/rust-tapes.mjs)
+//! Replays Bend tapes of the simple machine (sim/bend/test/rust-tapes.mjs)
 //! and compares each step's state, request, next state and notes with Bend's.
 //!
 //! The test is ignored so a plain `cargo test` does not pass without Bend:

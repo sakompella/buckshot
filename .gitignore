@@ -1,4 +1,6 @@
 _work/
+target/
+.venv/
 result
 node_modules
 __pycache__/

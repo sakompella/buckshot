@@ -1,0 +1,6 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+# Words the ml/ docs use as plain text (".." keeps clippy's own list).
+doc-valid-idents = ["NumPy", "PyO3", "SplitMix64", "PufferLib", ".."]

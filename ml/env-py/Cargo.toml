@@ -1,0 +1,23 @@
+[package]
+name = "buckshot-env-py"
+version = "0.1.0"
+description = "The Python binding of buckshot-env: NumPy buffers filled in place."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "buckshot_env"
+crate-type = ["cdylib"]
+
+[dependencies]
+buckshot-env.workspace = true
+numpy.workspace = true
+pyo3.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+# PyO3's macros expand to unsafe code, so this crate cannot forbid it; all
+# the logic is in buckshot-env, which does.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

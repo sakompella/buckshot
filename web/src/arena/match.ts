@@ -47,7 +47,7 @@ const context = BACKGROUND_CONTEXT;
 
 /**
  * What each item and the reload do, as facts with no advice. Checked line by line against `item.effect` in
- * sim/bend-mp/sm/main.bend and the use and steal checks in sm/items.bend; it must change when they do. The prizes
+ * sim/bend/sm/main.bend and the use and steal checks in sm/items.bend; it must change when they do. The prizes
  * come from Bend; test/rules-constants.test.ts checks the handsaw damage and the phone range.
  */
 const ITEM_FACTS = [
@@ -441,8 +441,8 @@ const seatingIn = (state: MatchState) => Object.fromEntries(state.letters.flatMa
 /** This checkout's web/ directory. */
 const WEB = fileURLToPath(new URL("../..", import.meta.url));
 
-/** The paths whose code plays a match (ADR-0054): a change elsewhere, such as the docs, is no new code version. */
-const PLAYING = [":/web", ":/sim", ":/flake.lock"];
+/** The paths whose code plays a match (ADR-0054): a change elsewhere, such as the docs, is no new code version. The root Cargo files build the engine in sim/rust. */
+const PLAYING = [":/web", ":/sim", ":/flake.lock", ":/Cargo.toml", ":/Cargo.lock", ":/rust-toolchain.toml"];
 
 /** The code id of the test suite's matches: `bun run test` sets BUCKSHOT_CODE=test, so the tests run on an uncommitted tree. */
 const TEST_CODE = "test";

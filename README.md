@@ -29,12 +29,12 @@ The arena plays seeded matches in both seat orders and logs every model call wit
 
 | Path | What it holds |
 |-|-|
-| `sim/bend-mp/` | The multiplayer rules in Bend 2, the minimax player and the Lean-checked equivalence proofs. |
+| `sim/bend/` | The multiplayer rules in Bend 2, the minimax player and the Lean-checked equivalence proofs. |
 | `sim/rust/` | The Rust port of the rules and the search, checked against Bend. It scores moves for the arena. |
 | `web/` | The TypeScript side. It has the MCP server, the arena runner, the local arena viewer and the static findings site. |
-| `tools/arena/` | Python analysis. It covers luck-adjusted ratings, move regret and the self-shooting study. |
-| `mimic/` | Imitation of the arena's LLM players: a Rust extractor and the Python models, built on the `rl/` environment. |
-| `dev/` | The `dev` command line for heavy jobs and checks. |
+| `tools/` | The Python tooling. `tools/arena/` is the analysis: luck-adjusted ratings, move regret and the self-shooting study. `tools/dev/` is the `dev` command, which queues heavy jobs. |
+| `ml/` | Buckshot as a reinforcement learning environment over the Rust rules, its training code, and imitation of the arena's LLM players (`ml/mimic/`). |
+| `Cargo.toml`, `pyproject.toml` | The one Cargo workspace (`sim/rust/` and `ml/` crates) and the one uv workspace (`tools/` and `ml/`). |
 | `flake.nix` | The pinned toolchain (Bend, bun, Python, Rust) and the flake checks. |
 
 `CONTEXT.md` defines the domain terms. `AGENTS.md` lists the rules and checks for contributors and coding agents.
@@ -47,7 +47,7 @@ Every command below needs no API key and calls no model. Run them inside the dev
 
 Check the Bend equivalence proofs with the Lean-built kernel.
 
-    bend sim/bend-mp/PROOF.bend --verdict
+    bend sim/bend/PROOF.bend --verdict
 
 Check that the Rust rules and search agree with Bend.
 
@@ -77,7 +77,7 @@ Run the Rust tests.
 
 Run every Bend gate. This is a heavy job.
 
-    bash sim/bend-mp/check.sh
+    bash sim/bend/check.sh
 
 Check the Python tools with ruff, ty and their tests.
 

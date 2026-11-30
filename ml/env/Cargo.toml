@@ -1,0 +1,21 @@
+[package]
+name = "buckshot-env"
+version = "0.1.0"
+description = "A vectorized Buckshot environment for reinforcement learning, over buckshot-rules."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+buckshot-rules.workspace = true
+buckshot-search.workspace = true
+rayon.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+
+# Lighter than the workspace's sim/rust policy: the environment does float arithmetic.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

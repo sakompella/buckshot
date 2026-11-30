@@ -38,8 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "dev/src"))
-from buckshot_dev import cli
 
 FEATURES = "f64,seats-2"
 EVALUATOR = "bounded-v1-f64-unpruned"
@@ -75,7 +73,8 @@ def declared_memory(settings: "Settings") -> int:
 def sources_hash(rust: Path) -> str:
     """A hash of what the binary is built from: the rules and search sources, the Cargo files and the features. Build metadata, not the id."""
     digest = hashlib.sha256(FEATURES.encode())
-    files = [rust / "Cargo.toml", rust / "Cargo.lock", rust / "rust-toolchain.toml"]
+    root = rust.parents[1]  # the Cargo workspace root
+    files = [root / "Cargo.toml", root / "Cargo.lock", root / "rust-toolchain.toml"]
     for crate in ("rules", "search"):
         files += [
             rust / crate / "Cargo.toml",
@@ -83,7 +82,7 @@ def sources_hash(rust: Path) -> str:
         ]
     for file in files:
         digest.update(
-            str(file.relative_to(rust)).encode() + b"\0" + file.read_bytes() + b"\0"
+            str(file.relative_to(root)).encode() + b"\0" + file.read_bytes() + b"\0"
         )
     return digest.hexdigest()
 
@@ -433,8 +432,9 @@ def main() -> None:
     if (
         "BUCKSHOT_HEAVY_MEM" not in os.environ
     ):  # not in the queue yet: run again through it, declaring the memory the settings need
-        sys.exit(
-            cli.heavy_cmd([sys.executable, *sys.argv], str(declared_memory(settings)))
+        mem = str(declared_memory(settings))
+        os.execvp(
+            "dev", ["dev", "heavy", "--mem", mem, "--", sys.executable, *sys.argv]
         )
     matches = set(args.matches.read_text().split()) if args.matches else None
     listed = (

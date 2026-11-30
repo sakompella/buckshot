@@ -14,8 +14,9 @@ updates the covariance before the next, so a batch spreads over pairs instead of
 from collections.abc import Iterator
 from itertools import pairwise
 
-import bt
 import numpy as np
+
+import bt
 from load import Game
 
 Z = 1.96

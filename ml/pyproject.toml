@@ -1,0 +1,27 @@
+# `maturin build` here (or `pip install ./ml`) builds the same extension as
+# build.sh, packaged with the Python sources of buckshot_ml/.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "buckshot-ml"
+version = "0.1.0"
+description = "Buckshot Roulette as a vectorized reinforcement learning environment."
+license = "MPL-2.0"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2"]
+
+[project.optional-dependencies]
+gym = ["gymnasium>=1"]
+train = ["torch>=2.2", "gymnasium>=1"]
+# PufferLib itself is not listed: every release pins gymnasium<=0.29.1 and
+# 3.0.0 also numpy<2, so no resolver can satisfy it alongside numpy>=2.
+# Install it with --no-deps (see README.md); these are the modules
+# pufferlib.pufferl imports.
+puffer = ["torch>=2.2", "gymnasium>=1", "gym>=0.26", "psutil", "rich", "rich-argparse", "pyro-ppl"]
+
+[tool.maturin]
+manifest-path = "env-py/Cargo.toml"
+module-name = "buckshot_ml._native"
+exclude = ["buckshot_ml/_native.so"]

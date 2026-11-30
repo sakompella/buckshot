@@ -15,7 +15,7 @@ terms. The chance events:
   load of a rated round counts, whoever's decisions are recorded.
 - Round 1's first seat, a coin flip. V: the mean round 1 result of each starter.
 - Item deals. Each granted item is a uniform draw from the items its seat may still get: under the per-seat cap and the
-  table cap of sim/bend-mp/domain.bend's ItemRules (rules.py, checked against Bend), rebuilt from the public events (a grant outside the rebuilt pool is an
+  table cap of sim/bend/domain.bend's ItemRules (rules.py, checked against Bend), rebuilt from the public events (a grant outside the rebuilt pool is an
   error). V: a logistic on both inventories, the health gap and who moves first after the deal, fitted on the state after
   each deal.
 - Item uses that show a shell: glass (the chamber), beer (the shell it ejects) and the phone (one later shell). Their V is the
@@ -43,17 +43,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-import boot
-import bt
-import database_set
 import numpy as np
 import pandas as pd
-from configs import config_label
-from database_set import live_chance
-from docs import publish
-from fmt import table
-from load import round_one_starters, round_winners
-from rules import DECK, ITEMS, ON_TABLE, PER_SEAT, SAW_DAMAGE
 from scipy import stats
 from sklearn.ensemble import (
     HistGradientBoostingClassifier,
@@ -61,6 +52,16 @@ from sklearn.ensemble import (
 )
 from sklearn.linear_model import LogisticRegression
 from threadpoolctl import threadpool_limits
+
+import boot
+import bt
+import database_set
+from configs import config_label
+from database_set import live_chance
+from docs import publish
+from fmt import table
+from load import round_one_starters, round_winners
+from rules import DECK, ITEMS, ON_TABLE, PER_SEAT, SAW_DAMAGE
 
 FOLDS = 5
 # One thread: the gradient boosting fits are a few seconds each, and OpenMP's threads only contend for the cores (on a loaded host one fit took 350 s threaded and 1.6 s on one thread). The results are identical.

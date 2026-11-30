@@ -13,15 +13,16 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TypedDict
 
-import database_set
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize
+
+import database_set
 from boot import DRAWS, TAIL, bounds
 from configs import config_effort
 from database_set import REPO, live_chance
 from load import round_winners
 from rules import POINT, ROUNDS
-from scipy.linalg import cho_factor, cho_solve
-from scipy.optimize import minimize
 
 RESAMPLE_SEED = 20261123
 PLACES = 4

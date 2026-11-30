@@ -1,0 +1,15 @@
+# The Python projects as one uv workspace: tools/ (the arena analyses and the `dev` command) and ml/
+# (the RL environment, training and LLM imitation). uv.lock pins both. The dev shell's env holds
+# tools/ only; ml/ builds its extension with ml/build.sh, and PyTorch is its `train` extra.
+[tool.uv.workspace]
+members = ["tools", "ml"]
+
+# Ruff settings for tools/. ml/ruff.toml extends them with ml's own line length and rules.
+# The tools/arena scripts import each other by bare name, so their directories are first-party:
+# the same import order whatever else the checkout holds.
+[tool.ruff]
+src = ["tools/dev/src", "tools/arena", "tools/arena/analysis"]
+
+# ty checks tools/ and resolves the scripts' own modules by the same roots.
+[tool.ty.environment]
+extra-paths = ["tools/dev/src", "tools/arena", "tools/arena/analysis"]

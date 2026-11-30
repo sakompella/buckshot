@@ -17,7 +17,7 @@ import { rosterOf } from "../src/players.ts";
 import { nextBelow, seedRng } from "../src/rng.ts";
 import { agentMoveText } from "../src/text.ts";
 
-// Plays the minimax player (sim/bend-mp/player/) against itself, one match at a
+// Plays the minimax player (sim/bend/player/) against itself, one match at a
 // time, with the arena's rules: two seats, items, three rounds. Every move is
 // the player's own analysis of its own log and the public board, through the
 // same calls as `analyse`; TypeScript only marshals. A match is
