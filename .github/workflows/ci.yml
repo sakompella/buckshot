@@ -1,7 +1,7 @@
 # The checks of AGENTS.md that need no private data. Every push to main and every pull request runs the flake checks
-# (the Rust hooks; the tools/ tests with ruff, ruff format and ty), the web checks, `cargo test` and the Bend
-# domain proofs. The slow gates (all of sim/bend/check.sh and the Rust-against-Bend parity of sim/rust/check.sh) run
-# weekly and on request.
+# (the Rust hooks; the tools/ tests with ruff, ruff format and ty; the ml/ Rust and Python checks), the web checks,
+# `cargo test` and the Bend domain proofs. The slow gates (all of sim/bend/check.sh and the Rust-against-Bend parity of
+# sim/rust/check.sh) run weekly and on request.
 name: CI
 on:
   push:

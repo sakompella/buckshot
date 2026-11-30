@@ -1,0 +1,18 @@
+# The LLM imitation: replays recorded arena matches into rows for the Python
+# training code in buckshot_mimic/ (see ../README.md).
+[package]
+name = "buckshot-mimic-extract"
+version = "0.1.0"
+description = "Replays recorded arena matches into buckshot-env observation, history and mask rows."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+buckshot-env.workspace = true
+buckshot-rules.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

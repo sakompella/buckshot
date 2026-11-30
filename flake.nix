@@ -56,6 +56,10 @@
           })) hookConfig);
         });
 
+      # The single Rust pin: rustup reads sim/rust/rust-toolchain.toml outside Nix,
+      # and the flake builds the exact same toolchain from the same file.
+      toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./sim/rust/rust-toolchain.toml;
+
       # Python: tools/ (pyproject.toml + uv.lock) as a uv2nix virtualenv, providing the
       # `dev` command and everything the tools/ scripts and tests need. Its source is only
       # what the package build reads, so an analysis edit does not rebuild the env.
@@ -103,6 +107,34 @@
             (cd tools/dev && BUCKSHOT_HEAVY_MEM_BUDGET=8G python -m unittest discover -s tests -t .)
             touch $out
           '';
+
+          # ml: rustfmt, clippy and the buckshot-env tests over the ml/ workspace (its crates vendored
+          # from ml/Cargo.lock), then ruff, ruff format and the buckshot_ml and buckshot_mimic unit tests
+          # against the built extension, in the tools env. That env has no PyTorch, so the torch tests skip.
+          ml = pkgs.stdenv.mkDerivation {
+            name = "ml-checks";
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [ ./ml ./sim/rust ];
+            };
+            cargoRoot = "ml";
+            cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./ml/Cargo.lock; };
+            nativeBuildInputs = [ pkgs.rustPlatform.cargoSetupHook (toolchainFor pkgs) (toolsEnv pkgs) pkgs.ruff ];
+            PYO3_PYTHON = "${toolsEnv pkgs}/bin/python";
+            buildPhase = ''
+              cd ml
+              cargo fmt --check
+              cargo clippy --offline --workspace --all-targets -- -D warnings
+              cargo test --offline -p buckshot-env --release
+              cargo build --offline -p buckshot-env-py --release
+              cp target/release/libbuckshot_env.so buckshot_ml/_native.so
+              ruff check
+              ruff format --check
+              PYTHONPATH=. python -m unittest discover -s buckshot_ml -t .
+              PYTHONPATH=.:mimic python -m unittest discover -s mimic/buckshot_mimic -t mimic
+            '';
+            installPhase = "touch $out";
+          };
         });
 
       apps = forEachSystem (pkgs: {
@@ -113,9 +145,7 @@
       devShells = forEachSystem (pkgs:
         let
           inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) bend bendtt;
-          # The single Rust pin: rustup reads sim/rust/rust-toolchain.toml outside Nix,
-          # and the flake builds the exact same toolchain from the same file.
-          toolchain = pkgs.rust-bin.fromRustupToolchainFile ./sim/rust/rust-toolchain.toml;
+          toolchain = toolchainFor pkgs;
         in {
           default = pkgs.mkShell ({
             packages = [ bend pkgs.bun pkgs.nodejs_22 (toolsEnv pkgs) pkgs.uv

@@ -22,6 +22,7 @@ Run the checks for what you changed before you commit.
 - `sim/rust/` runs `cargo test` and `cargo test --no-default-features --features f32,seats-2-4` from `sim/rust/`. Run `bash sim/rust/check.sh` for Bend parity. Never use `--all-features` (see `sim/rust/features.sh`). Install the hook once per clone with `bash sim/rust/install-hooks.sh`.
 - `web/` runs `bun run lint`, `bun run typecheck` and `bun run test` from `web/`. Never run bare `bun test`. The script builds the rules and sets the test code id.
 - `tools/` runs `nix build .#checks.x86_64-linux.arena-python`. It covers ruff check, ruff format, ty and the tests.
+- `ml/` runs `nix build .#checks.x86_64-linux.ml`. It covers cargo fmt, clippy, the `buckshot-env` tests, ruff check, ruff format and the Python tests that run without PyTorch. Run the PyTorch tests in a venv that has it (see `ml/README.md`, "Build and test").
 
 ## Git
 

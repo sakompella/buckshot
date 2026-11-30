@@ -33,7 +33,7 @@ The arena plays seeded matches in both seat orders and logs every model call wit
 | `sim/rust/` | The Rust port of the rules and the search, checked against Bend. It scores moves for the arena. |
 | `web/` | The TypeScript side. It has the MCP server, the arena runner, the local arena viewer and the static findings site. |
 | `tools/` | The Python tooling, one project with one environment. `tools/arena/` is the analysis: luck-adjusted ratings, move regret and the self-shooting study. `tools/dev/` is the `dev` command, which queues heavy jobs. |
-| `mimic/` | Imitation of the arena's LLM players: a Rust extractor and the Python models, built on the `rl/` environment. |
+| `ml/` | Buckshot as a reinforcement learning environment over the Rust rules, its training code, and imitation of the arena's LLM players (`ml/mimic/`). |
 | `flake.nix` | The pinned toolchain (Bend, bun, Python, Rust) and the flake checks. |
 
 `CONTEXT.md` defines the domain terms. `AGENTS.md` lists the rules and checks for contributors and coding agents.
