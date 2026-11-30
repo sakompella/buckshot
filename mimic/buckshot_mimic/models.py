@@ -1,7 +1,7 @@
 """Persona-conditioned policies for imitating the arena's LLM players.
 
-A persona is a `(model, effort)` config. Every policy here takes the persona's
-`model_id`, `effort_id` and `pair_id` (the config's own index) next to the
+A persona is one model at one effort. Every policy here takes the persona's
+`model_id`, `effort_id` and `pair_id` (the persona's own index) next to the
 observation, and `persona_logits` returns a list of masked logits: one entry,
 or one per loop for the looped model. `PersonaBound` fixes one persona and
 gives the `Policy` interface of `buckshot_rl.eval`.

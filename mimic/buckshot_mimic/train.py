@@ -40,7 +40,7 @@ def named_paths(items: list[str]) -> dict[str, str]:
 
 
 def vocab_sizes(meta: dict) -> tuple[int, int, int]:
-    return len(meta["models"]), len(meta["efforts"]), len(meta["configs"])
+    return len(meta["models"]), len(meta["efforts"]), len(meta["personas"])
 
 
 def batch(data: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, torch.Tensor]:

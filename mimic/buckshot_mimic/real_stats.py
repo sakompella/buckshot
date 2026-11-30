@@ -1,13 +1,13 @@
-"""Reference statistics of the real arena per LLM config, for `summary` to compare the mimics with.
+"""Reference statistics of the real arena per LLM persona, for `summary` to compare the mimics with.
 
     python -m buckshot_mimic.real_stats --db buckshot.sqlite --regret-db regret.sqlite \
         --knowledge-db knowledge.sqlite --out real_stats.json
 
 Every database is opened read-only. The population is the two-seat matches
-with `status='completed'` and `replay_status='validated'`; a config is the raw
+with `status='completed'` and `replay_status='validated'`; a persona is the raw
 `(entrants.model, entrants.effort)` pair.
 
-- Match score is the config seat's `match_seats.win_share`, with a 90%
+- Match score is the persona seat's `match_seats.win_share`, with a 90%
   bootstrap interval over matches (10,000 draws, fixed seed). Against the
   engines it counts matches against the entrants `engine-d2` and `engine-d7`;
   the LLM-opponent score counts matches whose other seat has a model.
@@ -19,7 +19,7 @@ with `status='completed'` and `replay_status='validated'`; a config is the raw
   `tools/arena/analysis/regret.py`): searched rows only, in millionths of
   round-win chance, reported in points. A blunder is a regret of 15 points or
   more (`CONTEXT.md`).
-- Head-to-head entries exist only for config pairs that played; the score is the row config's.
+- Head-to-head entries exist only for persona pairs that played; the score is the row persona's.
 """
 
 from __future__ import annotations
@@ -102,20 +102,26 @@ def main() -> None:
         WHERE {VALID} ORDER BY m.id, s.position"""
     ):
         seats_by_match[mid].append(
-            {"player": player, "socket": socket, "win_share": share, "name": name, "config": (model, effort) if model is not None else None}
+            {
+                "player": player,
+                "socket": socket,
+                "win_share": share,
+                "name": name,
+                "persona": (model, effort) if model is not None else None,
+            }
         )
     games = [(mid, seats) for mid, seats in seats_by_match.items() if len(seats) == 2]
-    configs = sorted({seat["config"] for _, seats in games for seat in seats if seat["config"] is not None})
+    personas = sorted({seat["persona"] for _, seats in games for seat in seats if seat["persona"] is not None})
     records = defaultdict(list)
     head = defaultdict(list)
     for mid, (a, b) in games:
         for own, opp in ((a, b), (b, a)):
-            if own["config"] is None:
+            if own["persona"] is None:
                 continue
             score = float(own["win_share"] or 0)
-            records[own["config"]].append({"match_id": mid, "score": score, "opponent": opp["config"], "opponent_name": opp["name"]})
-            if opp["config"] is not None:
-                head[(own["config"], opp["config"])].append(score)
+            records[own["persona"]].append({"match_id": mid, "score": score, "opponent": opp["persona"], "opponent_name": opp["name"]})
+            if opp["persona"] is not None:
+                head[(own["persona"], opp["persona"])].append(score)
 
     round_wins = defaultdict(Counter)
     for mid, event_json in db.execute(
@@ -146,9 +152,9 @@ def main() -> None:
             regrets[(model, effort)].append(value / 10_000.0)
 
     rng = random.Random(BOOTSTRAP_SEED)
-    out_configs = {}
-    for cfg in configs:
-        recs = records[cfg]
+    out_personas = {}
+    for persona in personas:
+        recs = records[persona]
         by_engine = {}
         for engine in ENGINES:
             played = [r for r in recs if r["opponent_name"] == engine]
@@ -156,7 +162,7 @@ def main() -> None:
             own_rounds = all_rounds = 0
             for r in played:
                 wins = round_wins[r["match_id"]]
-                own_socket = next(s["socket"] for s in seats_by_match[r["match_id"]] if s["config"] == cfg)
+                own_socket = next(s["socket"] for s in seats_by_match[r["match_id"]] if s["persona"] == persona)
                 own_rounds += wins[own_socket]
                 all_rounds += sum(wins.values())
             by_engine[engine] = {
@@ -168,17 +174,19 @@ def main() -> None:
                 "round_win_share": round(own_rounds / all_rounds, 6) if all_rounds else None,
                 "match_score_ci90": ci90(scores, rng),
             }
-        decisions = decision_counts[cfg]
-        rv = regrets[cfg]
-        out_configs[f"{cfg[0]}|{cfg[1]}"] = {
-            "model": cfg[0],
-            "effort": cfg[1],
+        decisions = decision_counts[persona]
+        rv = regrets[persona]
+        out_personas[f"{persona[0]}|{persona[1]}"] = {
+            "model": persona[0],
+            "effort": persona[1],
             "n_matches": len(recs),
             "n_agent_decisions": decisions,
             "vs_engine": by_engine,
             "overall_match_score": mean([r["score"] for r in recs]),
             "llm_opponents_match_score": mean([r["score"] for r in recs if r["opponent"] is not None]),
-            "action_profile_percent": {k: round(100 * action_counts[cfg][k] / decisions, 6) if decisions else None for k in PROFILE_KEYS},
+            "action_profile_percent": {
+                k: round(100 * action_counts[persona][k] / decisions, 6) if decisions else None for k in PROFILE_KEYS
+            },
             "regret": {
                 "scored_decisions": len(rv),
                 "mean_points": mean(rv),
@@ -189,9 +197,9 @@ def main() -> None:
     for (a, b), scores in sorted(head.items()):
         h2h.setdefault(f"{a[0]}|{a[1]}", {})[f"{b[0]}|{b[1]}"] = {"matches": len(scores), "match_score": mean(scores)}
     with open(args.out, "w") as fh:
-        json.dump({"configs": out_configs, "head_to_head": h2h}, fh, indent=2, sort_keys=True)
+        json.dump({"personas": out_personas, "head_to_head": h2h}, fh, indent=2, sort_keys=True)
         fh.write("\n")
-    print(f"wrote {args.out}: {len(out_configs)} configs, {len(games)} matches")
+    print(f"wrote {args.out}: {len(out_personas)} personas, {len(games)} matches")
 
 
 if __name__ == "__main__":

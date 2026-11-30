@@ -58,12 +58,12 @@ def corr(x, y) -> dict:
 
 def engine_compare(mimic: dict, real: dict, min_matches: int = 20) -> dict:
     rows = []
-    for c, r in mimic.items():
-        rc = real["configs"][c]
+    for p, r in mimic.items():
+        rc = real["personas"][p]
         re_ = rc["vs_engine"][f"engine-d{r['depth']}"]
         rows.append(
             {
-                "config": c,
+                "persona": p,
                 "mimic_match_score": r["match_win_share"],
                 "mimic_ci90": r["match_win_ci90"],
                 "mimic_matches": r["matches"],
@@ -79,14 +79,14 @@ def engine_compare(mimic: dict, real: dict, min_matches: int = 20) -> dict:
     have = [r for r in rows if r["real_matches"] >= min_matches]
     return {
         "rows": rows,
-        f"vs_real_same_engine (configs with >= {min_matches} real matches)": corr(
+        f"vs_real_same_engine (personas with >= {min_matches} real matches)": corr(
             [r["mimic_match_score"] for r in have], [r["real_match_score"] for r in have]
         ),
-        "configs_compared": [r["config"] for r in have],
-        "rank_vs_real_overall_score (all slate configs)": corr(
+        "personas_compared": [r["persona"] for r in have],
+        "rank_vs_real_overall_score (all slate personas)": corr(
             [r["mimic_match_score"] for r in rows], [r["real_overall_match_score"] for r in rows]
         ),
-        "vs_real_mean_regret (all slate configs; expect negative)": corr(
+        "vs_real_mean_regret (all slate personas; expect negative)": corr(
             [r["mimic_match_score"] for r in rows], [r["real_mean_regret_pp"] for r in rows]
         ),
     }
@@ -110,10 +110,10 @@ def h2h_compare(h2h: dict, real: dict, min_matches: int = 10) -> dict:
         f"pairwise_vs_real (real >= {min_matches} matches)": corr([r["mimic"] for r in rows], [r["real"] for r in rows]),
         "round_robin_mean_score": rr_mean,
         "mimic_rr_score_vs_real_overall_score": corr(
-            [rr_mean[n] for n in mimics], [real["configs"][n]["overall_match_score"] for n in mimics]
+            [rr_mean[n] for n in mimics], [real["personas"][n]["overall_match_score"] for n in mimics]
         ),
         "mimic_rr_score_vs_real_llm_opponents_score": corr(
-            [rr_mean[n] for n in mimics], [real["configs"][n]["llm_opponents_match_score"] for n in mimics]
+            [rr_mean[n] for n in mimics], [real["personas"][n]["llm_opponents_match_score"] for n in mimics]
         ),
         "vs_opponents": {k: v for k, v in h2h["pairs"].items() if not all("|" in n for n in k.split(" vs "))},
     }
@@ -122,14 +122,14 @@ def h2h_compare(h2h: dict, real: dict, min_matches: int = 10) -> dict:
 def regret_compare(reg: dict, real: dict) -> dict:
     out = {"engine7_oracle_profile": reg["engine7_oracle"], "refs": reg["refs"], "runs": {}}
     for run, per in reg["runs"].items():
-        cfgs = list(per)
-        rr = [real["configs"][c]["regret"]["mean_points"] for c in cfgs]
-        rb = [real["configs"][c]["regret"]["blunder_percent"] for c in cfgs]
-        rp = [real["configs"][c]["action_profile_percent"] for c in cfgs]
+        personas = list(per)
+        rr = [real["personas"][p]["regret"]["mean_points"] for p in personas]
+        rb = [real["personas"][p]["regret"]["blunder_percent"] for p in personas]
+        rp = [real["personas"][p]["action_profile_percent"] for p in personas]
         out["runs"][run] = {
-            "per_config": {
-                c: {
-                    **per[c],
+            "per_persona": {
+                p: {
+                    **per[p],
                     "real": {
                         "mean_regret_pp": rr[i],
                         "blunder_pct": rb[i],
@@ -138,11 +138,11 @@ def regret_compare(reg: dict, real: dict) -> dict:
                         "shoot_self_pct": rp[i]["shoot_self"],
                     },
                 }
-                for i, c in enumerate(cfgs)
+                for i, p in enumerate(personas)
             },
-            "sampled_regret_vs_real_regret": corr([per[c]["sampled"]["mean_regret_pp"] for c in cfgs], rr),
-            "sampled_blunder_vs_real_blunder": corr([per[c]["sampled"]["blunder_pct"] for c in cfgs], rb),
-            "greedy_regret_vs_real_regret": corr([per[c]["greedy"]["mean_regret_pp"] for c in cfgs], rr),
+            "sampled_regret_vs_real_regret": corr([per[p]["sampled"]["mean_regret_pp"] for p in personas], rr),
+            "sampled_blunder_vs_real_blunder": corr([per[p]["sampled"]["blunder_pct"] for p in personas], rb),
+            "greedy_regret_vs_real_regret": corr([per[p]["greedy"]["mean_regret_pp"] for p in personas], rr),
         }
     return out
 
@@ -153,8 +153,8 @@ def offline_tables(off: dict, meta: dict) -> dict:
     for res in off["models"].values():
         for key, part in (("per_effort", 1), ("per_model", 0)):
             acc = {}
-            for c, pc in res["per_config"].items():
-                d = acc.setdefault(c.split("|")[part], [0.0, 0.0, 0.0, 0])
+            for persona, pc in res["per_persona"].items():
+                d = acc.setdefault(persona.split("|")[part], [0.0, 0.0, 0.0, 0])
                 d[0] += pc["nll"] * pc["n"]
                 d[1] += pc["top1"] * pc["n"]
                 d[2] += pc["top3"] * pc["n"]
@@ -198,7 +198,7 @@ def main() -> None:
             "validation": meta["validation"],
             "extraction": meta["extraction"],
             "n_models": len(meta["models"]),
-            "n_configs": len(meta["configs"]),
+            "n_personas": len(meta["personas"]),
         },
         "training": training,
         "engine": {Path(p).stem: engine_compare(jl(p), real) for p in args.engine},

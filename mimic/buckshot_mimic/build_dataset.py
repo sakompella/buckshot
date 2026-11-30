@@ -3,9 +3,9 @@
     python -m buckshot_mimic.build_dataset --db buckshot.sqlite --rows data/x --out llm-traces
 
 Each row gets its seat's persona, `(model, effort)`, as `model_id`, `effort_id`
-and `pair_id` (indices into the meta's `models`, `efforts` and `configs`).
+and `pair_id` (indices into the meta's `models`, `efforts` and `personas`).
 10% of the matches are held out (`split == 2`), stratified by the match's
-sorted pair of seat configs (`model|effort`, or `engine`); 5% of the rest are
+sorted pair of seats (`model|effort`, or `engine`); 5% of the rest are
 a dev set for early stopping (`split == 1`). `history` is stored as float16,
 which is exact: every value is a multiple of 1/8.
 
@@ -91,14 +91,14 @@ def main() -> None:
     action = np.array([r["action"] for r in rows], dtype=np.int64)
 
     con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
-    seat_cfg = {}
+    seat_entrant = {}
     sockets_of = defaultdict(list)
     for mid, sock, player, model, effort, tname in con.execute(
         "select s.match_id, s.socket, s.player, e.model, e.effort, t.name from match_seats s join entrants e on e.id=s.entrant_id "
         "join matches m on m.id=s.match_id join tournaments t on t.id=m.tournament_id "
         "where m.status='completed' and m.replay_status='validated'"
     ):
-        seat_cfg[(mid, sock)] = (player, model, effort, tname)
+        seat_entrant[(mid, sock)] = (player, model, effort, tname)
         sockets_of[mid].append(sock)
     dec = {}
     grab_only = 0
@@ -118,7 +118,7 @@ def main() -> None:
         key = (r["match_id"], r["ordinal"])
         keys.append(key)
         player, legal, selected, label = dec[key]
-        assert seat_cfg[(r["match_id"], r["socket"])][0] == player
+        assert seat_entrant[(r["match_id"], r["socket"])][0] == player
         want = np.zeros(NUM_ACTIONS, dtype=np.uint8)
         for m in legal:
             want[label_action(m["label"], player)] = 1
@@ -131,22 +131,22 @@ def main() -> None:
     missing = sorted(set(dec) - set(keys))
     assert mask_agree == n and action_agree == n and in_mask == n, (mask_agree, action_agree, in_mask, n)
 
-    models = sorted({seat_cfg[(r["match_id"], r["socket"])][1] for r in rows})
-    efforts_seen = {seat_cfg[(r["match_id"], r["socket"])][2] for r in rows}
+    models = sorted({seat_entrant[(r["match_id"], r["socket"])][1] for r in rows})
+    efforts_seen = {seat_entrant[(r["match_id"], r["socket"])][2] for r in rows}
     assert efforts_seen <= set(EFFORTS), efforts_seen
-    configs = sorted({(seat_cfg[(r["match_id"], r["socket"])][1], seat_cfg[(r["match_id"], r["socket"])][2]) for r in rows})
-    model_id = np.array([models.index(seat_cfg[(r["match_id"], r["socket"])][1]) for r in rows], dtype=np.int64)
-    effort_id = np.array([EFFORTS.index(seat_cfg[(r["match_id"], r["socket"])][2]) for r in rows], dtype=np.int64)
-    pair_id = np.array([configs.index(seat_cfg[(r["match_id"], r["socket"])][1:3]) for r in rows], dtype=np.int64)
+    personas = sorted({(seat_entrant[(r["match_id"], r["socket"])][1], seat_entrant[(r["match_id"], r["socket"])][2]) for r in rows})
+    model_id = np.array([models.index(seat_entrant[(r["match_id"], r["socket"])][1]) for r in rows], dtype=np.int64)
+    effort_id = np.array([EFFORTS.index(seat_entrant[(r["match_id"], r["socket"])][2]) for r in rows], dtype=np.int64)
+    pair_id = np.array([personas.index(seat_entrant[(r["match_id"], r["socket"])][1:3]) for r in rows], dtype=np.int64)
 
     match_ids = sorted({r["match_id"] for r in rows})
     stratum = {}
     for mid in match_ids:
-        cfgs = []
+        seat_names = []
         for sock in sockets_of[mid]:
-            _, model, effort, _ = seat_cfg[(mid, sock)]
-            cfgs.append(f"{model}|{effort}" if model else "engine")
-        stratum[mid] = tuple(sorted(cfgs))
+            _, model, effort, _ = seat_entrant[(mid, sock)]
+            seat_names.append(f"{model}|{effort}" if model else "engine")
+        stratum[mid] = tuple(sorted(seat_names))
     rng = np.random.default_rng(SEED)
     val = split_matches(stratum, 0.10, rng)
     dev = split_matches({m: s for m, s in stratum.items() if m not in val}, 0.05, rng)
@@ -168,11 +168,11 @@ def main() -> None:
         split=split,
     )
 
-    per_cfg = {}
-    for c, (model, effort) in enumerate(configs):
+    per_persona = {}
+    for c, (model, effort) in enumerate(personas):
         sel = pair_id == c
         cm = {match_ids[i] for i in np.unique(match_index[sel])}
-        per_cfg[f"{model}|{effort}"] = {
+        per_persona[f"{model}|{effort}"] = {
             "pair_id": c,
             "rows": int(sel.sum()),
             "train_rows": int((sel & (split == 0)).sum()),
@@ -186,8 +186,8 @@ def main() -> None:
     skipped_t = Counter()
     for r in skipped:
         socks = sockets_of[r["match_id"]]
-        tname = seat_cfg[(r["match_id"], socks[0])][3]
-        llm_seats = sum(seat_cfg[(r["match_id"], s)][1] is not None for s in socks)
+        tname = seat_entrant[(r["match_id"], socks[0])][3]
+        llm_seats = sum(seat_entrant[(r["match_id"], s)][1] is not None for s in socks)
         skipped_t[(tname, llm_seats, re.sub(r"\d+", "N", r["reason"]))] += 1
     meta = {
         "arrays": {
@@ -206,7 +206,7 @@ def main() -> None:
         "action_names": ACTION_NAMES,
         "models": models,
         "efforts": EFFORTS,
-        "configs": [f"{m}|{e}" for m, e in configs],
+        "personas": [f"{m}|{e}" for m, e in personas],
         "match_ids": match_ids,
         "split": {
             "seed": SEED,
@@ -232,7 +232,7 @@ def main() -> None:
             "skipped": len(skipped),
             "skipped_breakdown": [{"tournament": t, "llm_seats": s, "reason": why, "matches": c} for (t, s, why), c in skipped_t.items()],
         },
-        "per_config": per_cfg,
+        "per_persona": per_persona,
     }
     with open(f"{args.out}.meta.json", "w") as fh:
         json.dump(meta, fh, indent=1)
