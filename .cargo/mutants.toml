@@ -1,4 +1,5 @@
-# cargo-mutants settings for `sim/rust/mutants.sh` (it sets RUST_TAPES and CI).
+# cargo-mutants settings for `sim/rust/mutants.sh` (it sets RUST_TAPES and CI). cargo-mutants
+# reads them from the workspace root; the paths below are relative to it.
 # The oracle is the workspace's own tests: unit tests, the Hegel properties,
 # tests/api.rs and the tape replay against a small fixed set of Bend tapes.
 
@@ -10,14 +11,14 @@ minimum_test_timeout = 60
 
 exclude_globs = [
   # Generated from the Bend sources, and the trace recorder only `cargo trace-test` turns on.
-  "rules/src/branch.rs",
-  "rules/src/branch/**",
+  "sim/rust/rules/src/branch.rs",
+  "sim/rust/rules/src/branch/**",
   # The tooling that maps Bend branches to Rust arms; `cargo branch-map check` tests it.
-  "branch-map/**",
+  "sim/rust/branch-map/**",
   # Hegel generators for the property tests, behind the `testing` feature.
-  "rules/src/testing.rs",
+  "sim/rust/rules/src/testing.rs",
   # The search CLI's flag parsing; the oracle test runs it with its defaults.
-  "search/src/main.rs",
+  "sim/rust/search/src/main.rs",
 ]
 
 # Equivalent mutants: no input can tell them apart from the original.

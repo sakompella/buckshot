@@ -25,14 +25,14 @@ bash "$here/search-oracle.sh" "$tapes/search"
 bash "$here/search-oracle.sh" "$tapes/search-2" 2
 
 cd "$here"
-echo "== cargo fmt --check"
-cargo fmt --check
+echo "== cargo fmt --all --check"
+cargo fmt --all --check
 # shellcheck source=features.sh
 source "$here/features.sh"
 for features in "${feature_sets[@]}"; do
   echo "== cargo clippy $features"
   # shellcheck disable=SC2086
-  cargo clippy --workspace --all-targets $features -- -D warnings
+  cargo clippy --all-targets $features -- -D warnings
 done
 
 echo "== cargo branch-map check"

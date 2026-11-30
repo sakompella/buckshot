@@ -1,4 +1,5 @@
 _work/
+target/
 result
 node_modules
 __pycache__/

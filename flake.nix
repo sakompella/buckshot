@@ -39,26 +39,28 @@
       });
       forEachSystem = f: lib.genAttrs systems (system: f pkgsFor.${system});
 
+      # The single Rust pin: rustup reads rust-toolchain.toml outside Nix, and the
+      # flake builds the exact same toolchain from the same file.
+      toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      # The crates of the one Cargo workspace (Cargo.toml at the root), vendored from its Cargo.lock.
+      cargoDepsFor = pkgs: pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+
       # The pre-commit hooks are plain commands in sim/rust/pre-commit-config.json,
       # which `bash sim/rust/install-hooks.sh` installs for plain pre-commit or prek.
       # The dev shell installs nothing and changes no git config. `nix flake check`
-      # runs the hooks on the whole tree, with the crates vendored from Cargo.lock.
+      # runs the hooks on the whole tree, with the crates vendored.
       hookConfig = (builtins.head (lib.importJSON ./sim/rust/pre-commit-config.json).repos).hooks;
       hooks = lib.genAttrs (builtins.filter (system: git-hooks.lib ? ${system}) systems) (system:
         let pkgs = pkgsFor.${system}; in
         git-hooks.lib.${system}.run {
           src = ./.;
-          settings.rust.check.cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./sim/rust/Cargo.lock; };
+          settings.rust.check.cargoDeps = cargoDepsFor pkgs;
           hooks = lib.listToAttrs (map (hook: lib.nameValuePair hook.id (removeAttrs hook [ "id" ] // {
             enable = true;
             # Clippy and rustfmt come from the same toolchain file.
-            extraPackages = [ (pkgs.rust-bin.fromRustupToolchainFile ./sim/rust/rust-toolchain.toml) ];
+            extraPackages = [ (toolchainFor pkgs) ];
           })) hookConfig);
         });
-
-      # The single Rust pin: rustup reads sim/rust/rust-toolchain.toml outside Nix,
-      # and the flake builds the exact same toolchain from the same file.
-      toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./sim/rust/rust-toolchain.toml;
 
       # Python: tools/ (pyproject.toml + uv.lock) as a uv2nix virtualenv, providing the
       # `dev` command and everything the tools/ scripts and tests need. Its source is only
@@ -83,12 +85,11 @@
         bendtt = pkgs.callPackage ./nix/bendtt.nix { inherit bend; };
       });
 
-      # cargoRoot: Cargo.lock is the workspace's, not at the repository root.
       # arena-python: ruff, ruff format and ty over tools/, then the tools/arena, tools/arena/analysis and tools/dev
       # unit tests, in the tools/ env (some call Bend and node). Its source is only what those read, so a docs change does not rerun it.
       checks = forEachSystem (pkgs:
         let system = pkgs.stdenv.hostPlatform.system; in
-        lib.optionalAttrs (hooks ? ${system}) { pre-commit-check = hooks.${system}.overrideAttrs { cargoRoot = "sim/rust"; }; }
+        lib.optionalAttrs (hooks ? ${system}) { pre-commit-check = hooks.${system}; }
         // {
           arena-python = pkgs.runCommand "arena-python-tests" {
             nativeBuildInputs = [ (toolsEnv pkgs) self.packages.${system}.bend pkgs.nodejs_22 pkgs.ruff pkgs.ty ];
@@ -108,26 +109,26 @@
             touch $out
           '';
 
-          # ml: rustfmt, clippy and the buckshot-env tests over the ml/ workspace (its crates vendored
-          # from ml/Cargo.lock), then ruff, ruff format and the buckshot_ml and buckshot_mimic unit tests
-          # against the built extension, in the tools env. That env has no PyTorch, so the torch tests skip.
+          # ml: rustfmt, clippy and the buckshot-env tests over the ml/ crates of the Cargo workspace, then
+          # ruff, ruff format and the buckshot_ml and buckshot_mimic unit tests against the built extension,
+          # in the tools env. That env has no PyTorch, so the torch tests skip.
           ml = pkgs.stdenv.mkDerivation {
             name = "ml-checks";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./ml ./sim/rust ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./clippy.toml ./rustfmt.toml ./ml ./sim/rust ];
             };
-            cargoRoot = "ml";
-            cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./ml/Cargo.lock; };
+            cargoDeps = cargoDepsFor pkgs;
             nativeBuildInputs = [ pkgs.rustPlatform.cargoSetupHook (toolchainFor pkgs) (toolsEnv pkgs) pkgs.ruff ];
             PYO3_PYTHON = "${toolsEnv pkgs}/bin/python";
             buildPhase = ''
-              cd ml
-              cargo fmt --check
-              cargo clippy --offline --workspace --all-targets -- -D warnings
+              crates="-p buckshot-env -p buckshot-env-py -p buckshot-mimic-extract"
+              cargo fmt --check $crates
+              cargo clippy --offline $crates --all-targets -- -D warnings
               cargo test --offline -p buckshot-env --release
               cargo build --offline -p buckshot-env-py --release
-              cp target/release/libbuckshot_env.so buckshot_ml/_native.so
+              cp target/release/libbuckshot_env.so ml/buckshot_ml/_native.so
+              cd ml
               ruff check
               ruff format --check
               PYTHONPATH=. python -m unittest discover -s buckshot_ml -t .

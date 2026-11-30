@@ -217,9 +217,9 @@ fn map_errors(map: &map::Map, all: &[bend::Site]) -> Vec<String> {
     errors
 }
 
-/// Formats generated Rust with the workspace's rustfmt.toml, as `cargo fmt` would.
+/// Formats generated Rust with the workspace's rustfmt.toml, at the repository root, as `cargo fmt` would.
 fn rustfmt(source: &str) -> Result<String> {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rustfmt.toml");
     let mut child = Command::new("rustfmt")
         .args(["--edition", "2024", "--emit", "stdout", "--quiet", "--config-path"])
         .arg(&config)

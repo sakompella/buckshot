@@ -73,7 +73,8 @@ def declared_memory(settings: "Settings") -> int:
 def sources_hash(rust: Path) -> str:
     """A hash of what the binary is built from: the rules and search sources, the Cargo files and the features. Build metadata, not the id."""
     digest = hashlib.sha256(FEATURES.encode())
-    files = [rust / "Cargo.toml", rust / "Cargo.lock", rust / "rust-toolchain.toml"]
+    root = rust.parents[1]  # the Cargo workspace root
+    files = [root / "Cargo.toml", root / "Cargo.lock", root / "rust-toolchain.toml"]
     for crate in ("rules", "search"):
         files += [
             rust / crate / "Cargo.toml",
@@ -81,7 +82,7 @@ def sources_hash(rust: Path) -> str:
         ]
     for file in files:
         digest.update(
-            str(file.relative_to(rust)).encode() + b"\0" + file.read_bytes() + b"\0"
+            str(file.relative_to(root)).encode() + b"\0" + file.read_bytes() + b"\0"
         )
     return digest.hexdigest()
 

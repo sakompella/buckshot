@@ -14,5 +14,9 @@ buckshot-rules.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 
-[lints]
-workspace = true
+# The ml/ crates' lints, lighter than the workspace's sim/rust policy (see ../env/Cargo.toml).
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

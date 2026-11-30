@@ -10,8 +10,12 @@ publish.workspace = true
 buckshot-rules.workspace = true
 buckshot-search.workspace = true
 rayon.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 
-[lints]
-workspace = true
+# Lighter than the workspace's sim/rust policy: the environment does float arithmetic.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

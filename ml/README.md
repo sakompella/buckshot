@@ -7,12 +7,15 @@ arena's LLM players with the same environment and policies. Bend stays the
 source of truth for the rules (see `AGENTS.md`); this directory only plays
 them.
 
-It is its own Cargo workspace, not a member of `sim/rust`; it depends on
-`buckshot-rules` and, for the search-labelled dataset, `buckshot-search` by
-path. The rules workspace keeps its lints (`unsafe_code` and
-`float_arithmetic` forbidden), its pre-commit hooks and its vendored
-lockfile, and none of them cover `ml/`. `clippy.toml`, `rustfmt.toml` and
-`ruff.toml` here cover every crate and package in it.
+Its crates are members of the repository's one Cargo workspace (the root
+`Cargo.toml`, `Cargo.lock` and `target/`), beside the `sim/rust` crates they
+depend on: `buckshot-rules` and, for the search-labelled dataset,
+`buckshot-search`. The workspace's default members are the `sim/rust` crates,
+so build the ml crates with `-p`. They keep their own lint tables (`unsafe_code`
+forbidden, clippy's pedantic lints warned): the strict workspace lints of
+`sim/rust` (`float_arithmetic` forbidden among them), its feature matrix and its
+pre-commit hooks do not cover `ml/`. `ruff.toml` here covers both Python
+packages.
 
 | path | what |
 |------|------|
@@ -60,8 +63,8 @@ nix develop -c env PYTHONPATH=ml:ml/mimic python3 -m unittest discover -s ml/mim
 nix develop -c env PYTHONPATH=ml python3 ml/bench.py --envs 1024 --threads 1 4 0
 
 cd ml
-nix develop .. -c cargo fmt --check
-nix develop .. -c cargo clippy --workspace --all-targets -- -D warnings
+nix develop .. -c cargo fmt --check -p buckshot-env -p buckshot-env-py -p buckshot-mimic-extract
+nix develop .. -c cargo clippy -p buckshot-env -p buckshot-env-py -p buckshot-mimic-extract --all-targets -- -D warnings
 nix develop .. -c cargo test -p buckshot-env --release
 uvx ruff check
 uvx ruff format --check
@@ -402,7 +405,7 @@ It is two parts of this project:
 
 | path | what |
 |------|------|
-| `mimic/src/main.rs`, `mimic/Cargo.toml` | `buckshot-mimic-extract`, safe Rust (the workspace lints forbid `unsafe_code`). It depends on `buckshot-env` and `buckshot-rules`. |
+| `mimic/src/main.rs`, `mimic/Cargo.toml` | `buckshot-mimic-extract`, safe Rust (its lints forbid `unsafe_code`). It depends on `buckshot-env` and `buckshot-rules`. |
 | `mimic/buckshot_mimic/` | The Python package: the models, training, the dataset and the evaluations. It imports `buckshot_ml` (the policies, the transformer, the vector environment, the checkpoints), so the steps run with `PYTHONPATH=ml:ml/mimic`. |
 
 ### Build and run
@@ -414,8 +417,8 @@ with `bash ml/build.sh`. The Python steps need a venv that has PyTorch (see
 ```bash
 export PYTHONPATH=ml:ml/mimic
 python -m buckshot_mimic.dump_matches --db buckshot.sqlite --out matches.jsonl
-nix develop -c cargo build --release --manifest-path ml/Cargo.toml -p buckshot-mimic-extract
-mkdir -p rows && ml/target/release/buckshot-mimic-extract rows/x < matches.jsonl
+nix develop -c cargo build --release -p buckshot-mimic-extract
+mkdir -p rows && target/release/buckshot-mimic-extract rows/x < matches.jsonl
 python -m buckshot_mimic.build_dataset --db buckshot.sqlite --rows rows/x --out llm-traces
 
 python -m buckshot_mimic.train --dataset llm-traces --arch ceh --out ceh.pt
@@ -451,4 +454,4 @@ PYTHONPATH=ml:ml/mimic /path/to/venv-with-torch/bin/python -m unittest discover 
 ```
 
 The model tests skip without PyTorch. The extractor is checked with the rest
-of the workspace (`cargo fmt`, `cargo clippy` from `ml/`, see "Build and test").
+of the ml crates (`cargo fmt`, `cargo clippy`, see "Build and test").

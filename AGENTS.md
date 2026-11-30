@@ -12,6 +12,7 @@ Research on Buckshot Roulette. A multiplayer rules library in Bend, agent tools,
 ## Toolchain
 
 - Use `nix develop`. It pins Bend 2.0.40, bun, Python and Rust.
+- Rust is one Cargo workspace at the root. A bare `cargo` command builds its default members, the `sim/rust/` crates; build the `ml/` crates with `-p`.
 - Run heavy jobs (`buckshot-search`, `score_regret.py`, `aivat.py`, imports, `cargo test`, mutants, `check.sh`) through `dev heavy --mem SIZE --`, with the peak memory declared.
 
 ## Checks

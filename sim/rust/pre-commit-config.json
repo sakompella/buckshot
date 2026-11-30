@@ -8,7 +8,7 @@
           "name": "cargo fmt --check",
           "entry": "bash sim/rust/hooks.sh fmt",
           "language": "system",
-          "files": "^sim/rust/",
+          "files": "^(sim/rust/|ml/.*\\.rs$|rustfmt\\.toml$|rust-toolchain\\.toml$)",
           "pass_filenames": false
         },
         {
@@ -16,7 +16,7 @@
           "name": "cargo clippy, every feature set",
           "entry": "bash sim/rust/hooks.sh clippy",
           "language": "system",
-          "files": "^sim/rust/",
+          "files": "^(sim/rust/|clippy\\.toml$|Cargo\\.(toml|lock)$|rust-toolchain\\.toml$|\\.cargo/)",
           "pass_filenames": false
         },
         {
@@ -24,7 +24,7 @@
           "name": "cargo check",
           "entry": "bash sim/rust/hooks.sh check",
           "language": "system",
-          "files": "^sim/rust/",
+          "files": "^(sim/rust/|Cargo\\.(toml|lock)$|rust-toolchain\\.toml$|\\.cargo/)",
           "pass_filenames": false
         },
         {
@@ -32,7 +32,7 @@
           "name": "cargo branch-map check",
           "entry": "bash sim/rust/hooks.sh branch-map",
           "language": "system",
-          "files": "^sim/(rust|bend)/",
+          "files": "^(sim/(rust|bend)/|rustfmt\\.toml$|Cargo\\.(toml|lock)$|rust-toolchain\\.toml$|\\.cargo/)",
           "pass_filenames": false
         }
       ]
