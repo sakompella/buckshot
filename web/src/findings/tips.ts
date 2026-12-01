@@ -20,16 +20,6 @@ themeButton?.addEventListener("click", () => {
   applyTheme(next);
 });
 
-const openLinkedDetails = (): void => {
-  const target = location.hash === "" ? null : document.getElementById(location.hash.slice(1));
-
-  if (target instanceof HTMLDetailsElement) { target.open = true; }
-};
-
-window.addEventListener("hashchange", openLinkedDetails);
-
-openLinkedDetails();
-
 const tip = document.body.appendChild(Object.assign(document.createElement("div"), { className: "tip", role: "tooltip", hidden: true }));
 
 let lastPointer = "mouse";
