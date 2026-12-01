@@ -7,9 +7,9 @@ import type { FindingsData } from "../src/findings/data.ts";
 import { ogCard } from "../src/findings/og.ts";
 import { renderFindingsPage } from "../src/findings/plugin.ts";
 import { articleHtml } from "../src/findings/page.ts";
-import { costFigure, thinkingFigure, topTierRange } from "../src/findings/scatter.ts";
+import { ABSTRACT, DESCRIPTION, LIMITATIONS, METHODS, RESULTS_REST, RESULTS_SELF_SHOTS, RESULTS_TOP_GROUP, SMALL_MODELS, TITLE } from "../src/findings/prose.ts";
+import { costFigure, thinkingFigure } from "../src/findings/scatter.ts";
 import { selfShotFigure } from "../src/findings/selfshoot.ts";
-import { fullTable, headToHeadTable, topGroupTable } from "../src/findings/tables.ts";
 import { varianceFigure } from "../src/findings/variance.ts";
 import { FINDINGS_JSON, SUMMARY_JSON } from "./fixtures.ts";
 
@@ -27,8 +27,6 @@ const unescape = (text: string): string => text.replaceAll("&quot;", '"').replac
 const tipsOf = (html: string): ReadonlyArray<string> => [...html.matchAll(/data-tip="([^"]*)"/g)].map(([, tip = ""]) => unescape(tip));
 
 const drawingsOf = (html: string): ReadonlyArray<string> => html.split(/(?=<svg class="fig-)/).filter((part) => part.startsWith("<svg "));
-
-const rowsOf = (html: string): number => html.match(/<tr><th scope="row"/g)?.length ?? 0;
 
 test("findings.json decodes, and a curve that leaves out headline shots or a variance split that does not sum to 1 does not", () => {
   expect(DATA.findings.curve).toHaveLength(FINDINGS_JSON.curve.length);
@@ -52,10 +50,29 @@ test("every figure draws a wide and a narrow layout", () => {
   }
 });
 
-test("the self-shot figure marks every curve point, the search on the strong states and every effort, in each layout", () => {
+const PPO_EH_BINS = 7;
+
+test("the self-shot figure marks every curve point, the engine on the strong states, every PPO-EH bin and every effort, in each layout", () => {
   const strong = FINDINGS_JSON.curve.filter(({ group }) => group === "strong").length;
 
-  for (const drawing of drawingsOf(selfShotFigure(DATA.findings))) { expect(tipsOf(drawing)).toHaveLength(FINDINGS_JSON.curve.length + strong + FINDINGS_JSON.sonnetEffort.length); }
+  for (const drawing of drawingsOf(selfShotFigure(DATA.findings))) { expect(tipsOf(drawing)).toHaveLength(FINDINGS_JSON.curve.length + strong + PPO_EH_BINS + FINDINGS_JSON.sonnetEffort.length); }
+});
+
+test("the self-shot figure draws PPO-EH as its own labelled line, from 1/4 to 3/4 live", () => {
+  const [wide = "", narrow = ""] = drawingsOf(selfShotFigure(DATA.findings));
+
+  for (const [drawing, label] of [[wide, "Self-play PPO-EH"], [narrow, "PPO-EH"]] as const) {
+    const ppo = tipsOf(drawing).filter((tip) => tip.startsWith("Self-play transformer"));
+
+    expect(drawing.match(/<path class="s-ppo" d="M[^"]+"/g)).toHaveLength(1);
+    expect(drawing.match(/<circle class="d-ppo"/g)).toHaveLength(PPO_EH_BINS);
+    expect(drawing).toContain(`l-ppo" text-anchor="end">${label}</text>`);
+    expect(ppo.map((tip) => /P\(live\) (\d\/\d)/.exec(tip)?.[1])).toEqual(["1/4", "1/3", "2/5", "1/2", "3/5", "2/3", "3/4"]);
+    expect(ppo[0]).toContain("13.9% of 417 shots");
+    expect(drawing.match(/class="tick" text-anchor="middle">1\/3</g)).toHaveLength(1);
+  }
+
+  expect(wide).toContain("the self-play transformer on 12%");
 });
 
 test("every model the data holds has a shade, in the legend above each scatter", () => {
@@ -79,16 +96,8 @@ test("the cost scatter places every priced setting, joins a model's efforts and 
 
   expect(tipsOf(wide)).toHaveLength(MODELS.length);
   expect([...wide.matchAll(/<polyline class="join" data-family="([^"]+)"/g)].map(([, id]) => id)).toEqual(["claude-sonnet-5-5"]);
-  expect(topTierRange(CONFIGS)?.map(({ compactLabel }) => compactLabel)).toEqual(["Terra 6.1 max", "Sonnet 5.5 max"]);
   expect(wide).toContain("38x the price, same top group");
   expect(wide).toContain('class="frontier"');
-});
-
-test("the tables hold one row per setting they cover", () => {
-  expect(rowsOf(topGroupTable(CONFIGS))).toBe(MODELS.filter(isTopTier).length);
-  expect(rowsOf(headToHeadTable(CONFIGS))).toBe(1);
-  expect(headToHeadTable(CONFIGS)).toContain("46 / 84");
-  expect(rowsOf(fullTable(CONFIGS))).toBe(SUMMARY_JSON.configs.length);
 });
 
 test("the variance figure gives each bar's segments and the seeds each measure needs", () => {
@@ -107,14 +116,15 @@ test("the variance figure gives each bar's segments and the seeds each measure n
   expect(wide).toContain("65 for round wins, 6 for move scores");
 });
 
-test("the article leads with the game, holds four figures and ends on the full table, with no long dash", () => {
+test("the article runs title, abstract and four numbered sections, with each figure after the prose it belongs to", () => {
   const html = articleHtml(DATA);
+  const at = (part: string) => html.indexOf(part);
+  const order = [`<h1>${TITLE}</h1>`, ABSTRACT, METHODS, 'id="fig-variance"', RESULTS_TOP_GROUP, 'id="fig-cost"', 'id="fig-thinking"', RESULTS_SELF_SHOTS, 'id="fig-self-shots"', RESULTS_REST, SMALL_MODELS, LIMITATIONS];
 
-  expect([...html.matchAll(/<h2 id="([^"]+)"/g)].map(([, id]) => id)).toEqual(["game", "self-shots", "thinking", "cost", "variance", "built", "limits"]);
+  expect(order.map(at).every((index, position, all) => index >= 0 && index > (all[position - 1] ?? -1))).toBe(true);
+  expect([...html.matchAll(/<h2 id="([^"]+)">([^<]+)</g)].map(([, id, text]) => `${id} ${text}`)).toEqual(["methods 1. Methods", "results 2. Results", "small-models 3. Small neural models", "limitations 4. Limitations"]);
   expect([...html.matchAll(/<b>Figure (\d)\.<\/b>/g)].map(([, number]) => number)).toEqual(["1", "2", "3", "4"]);
-  expect(html.indexOf('class="game')).toBeLessThan(html.indexOf("<figure"));
-  expect(html.trimEnd().endsWith("</details>")).toBe(true);
-  expect(html).not.toMatch(/[\u2014]|ADR/);
+  expect(html).not.toMatch(/<h3|<details|class="pipeline|class="sub"|class="by"/);
 });
 
 test("the share card holds one title and the strong models' and the search's rates", () => {
@@ -130,8 +140,10 @@ test("findings.html holds no counts or rates of its own: the build fills its met
 
   expect(template).not.toMatch(/\d+%|\d+ (settings|models)/);
   expect(page).not.toMatch(/\{\{findings:|<!-- findings:/);
-  expect(meta('name="description"')).toStartWith("5 settings of 4 AI models");
-  expect(meta('property="og:description"')).toContain("80% of plain shots. A depth-7 search does so on 17%.");
+  expect(page).toContain(`<title>${TITLE}</title>`);
+  expect(meta('property="og:title"')).toBe(TITLE);
+  expect(meta('name="description"')).toBe(DESCRIPTION);
+  expect(meta('property="og:description"')).toContain("80% of shots without modifiers. The minimax engine does so on 17%.");
   expect(meta('property="og:image:alt"')).toContain("about 80% of the time");
   expect(meta('property="og:image:width"')).toBe("1200");
 });

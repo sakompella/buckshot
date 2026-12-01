@@ -213,14 +213,14 @@ export const thinkingFigure = (configs: ReadonlyArray<Config>): string => scatte
 
 export const pricedOf = (configs: ReadonlyArray<Config>): ReadonlyArray<Config> => configs.filter(({ isFixed, cost }) => !isFixed && cost > 0);
 
-export const topTierRange = (configs: ReadonlyArray<Config>): readonly [Config, Config] | undefined => {
+const topTierRange = (configs: ReadonlyArray<Config>): readonly [Config, Config] | undefined => {
   const top = pricedOf(configs).filter(isTopTier).toSorted((left, right) => left.cost - right.cost);
   const [cheapest, dearest] = [top[0], top.at(-1)];
 
   return cheapest === undefined || dearest === undefined ? undefined : [cheapest, dearest];
 };
 
-export const priceRatio = (configs: ReadonlyArray<Config>): number => {
+const priceRatio = (configs: ReadonlyArray<Config>): number => {
   const range = topTierRange(configs);
 
   return range === undefined ? 0 : Math.round(range[1].cost / range[0].cost);

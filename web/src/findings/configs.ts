@@ -9,7 +9,6 @@ export interface Config {
   readonly effort: string;
   readonly kind: ModelKind;
   readonly modelLabel: string;
-  readonly effortLabel: string;
   readonly label: string;
   readonly compactLabel: string;
   readonly isFixed: boolean;
@@ -22,11 +21,7 @@ export interface Config {
   readonly tier: number | null;
   readonly scored: number;
   readonly cost: number;
-  readonly secondsPerMove: number | null;
   readonly tokensPerMove: number | null;
-  readonly reasonedShare: number | null;
-  readonly meanLost: number | null;
-  readonly vsEngine: ConfigSummary["vsEngine"];
 }
 
 const perMove = (total: number | null, moves: number): number | null => (total === null || moves === 0 ? null : total / moves);
@@ -46,7 +41,6 @@ const configOf = (summary: ConfigSummary): Config | undefined => {
     effort,
     kind,
     modelLabel: isFixed ? described.model.label : described.model.compactLabel,
-    effortLabel: described.effortLabel,
     label: isFixed ? described.label : `${described.model.compactLabel} \u00b7 ${described.effortLabel}`,
     compactLabel: described.compactLabel,
     isFixed,
@@ -59,18 +53,14 @@ const configOf = (summary: ConfigSummary): Config | undefined => {
     tier: luckRating.tier,
     scored: summary.scored,
     cost: summary.avgCost,
-    secondsPerMove: isFixed ? null : perMove(summary.scoredLatency / 1000, summary.scoredMoves),
     tokensPerMove: perMove(summary.scoredReasoning ?? (effort === "off" ? 0 : null), summary.scoredMoves),
-    reasonedShare: summary.scoredReasoning === null ? null : perMove(summary.scoredReasonedMoves, summary.scoredMoves),
-    meanLost: summary.regret?.meanLost ?? null,
-    vsEngine: summary.vsEngine,
   };
 };
 
 export const configsOf = (summary: Summary): ReadonlyArray<Config> =>
   summary.configs.flatMap((config) => configOf(config) ?? []).toSorted((left, right) => right.rating - left.rating);
 
-export const TOP_TIER = 1;
+const TOP_TIER = 1;
 
 export const isTopTier = ({ tier }: Pick<Config, "tier">): boolean => tier === TOP_TIER;
 

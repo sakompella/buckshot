@@ -12,10 +12,11 @@ const read = (dataDir: string, name: string): string => readFileSync(join(dataDi
 
 export const renderFindingsPage = (template: string, summaryJson: string, findingsJson: string): string => {
   const data = decodeFindingsData(summaryJson, findingsJson);
-  const { description, ogDescription, ogImageAlt } = pageMeta(data);
+  const { title, description, ogDescription, ogImageAlt } = pageMeta(data);
 
   const slots: ReadonlyArray<readonly [string, string]> = [
     ["<!-- findings:article -->", articleHtml(data)],
+    ["{{findings:title}}", esc(title)],
     ["{{findings:description}}", esc(description)],
     ["{{findings:og-description}}", esc(ogDescription)],
     ["{{findings:og-image-alt}}", esc(ogImageAlt)],
@@ -23,7 +24,7 @@ export const renderFindingsPage = (template: string, summaryJson: string, findin
     ["{{findings:og-image-height}}", String(OG_HEIGHT)],
   ];
 
-  return slots.reduce((html, [slot, value]) => html.replace(slot, () => value), template);
+  return slots.reduce((html, [slot, value]) => html.replaceAll(slot, () => value), template);
 };
 
 export const findingsPage = (page: string, dataDir: string): Plugin => ({
